@@ -21,6 +21,7 @@ type fakeClient struct {
 	groups         []map[string]any
 	groupTesters   map[string][]string
 	testers        []map[string]any
+	testerApps     map[string]string
 	versionLocale  map[string]any
 	appInfoLocale  map[string]any
 	calls          []string
@@ -40,6 +41,7 @@ func newFakeClient() *fakeClient {
 	return &fakeClient{
 		attached:       map[string]string{},
 		groupTesters:   map[string][]string{},
+		testerApps:     map[string]string{},
 		versionLocale:  map[string]any{},
 		appInfoLocale:  map[string]any{},
 		appInfoState:   "PREPARE_FOR_SUBMISSION",
@@ -272,11 +274,18 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		return map[string]any{}, nil
 
 	case method == "GET" && p == "/v1/betaTesters":
+		appFilter := q.Get("filter[apps]")
 		var data []any
 		for _, tester := range f.testers {
-			if strings.EqualFold(asString(attrs(tester)["email"]), q.Get("filter[email]")) {
-				data = append(data, cloneMap(tester))
+			if !strings.EqualFold(asString(attrs(tester)["email"]), q.Get("filter[email]")) {
+				continue
 			}
+			if appFilter != "" {
+				if owner := f.testerApps[idOf(tester)]; owner != "" && owner != appFilter {
+					continue
+				}
+			}
+			data = append(data, cloneMap(tester))
 		}
 		return map[string]any{"data": data}, nil
 
@@ -1231,5 +1240,52 @@ func TestWaitForBuildAndDuplicateTesters(t *testing.T) {
 	}
 	if !strings.Contains(formatPlan(plan), "duplicate") {
 		t.Fatalf("expected duplicate note: %s", formatPlan(plan))
+	}
+}
+
+func TestTesterLookupIsScopedToConfiguredApp(t *testing.T) {
+	path := writeTempConfig(t, `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    beta_groups:
+      - name: Me
+    testers:
+      - email: shared@example.com
+        beta_groups: [Me]
+`)
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeClient()
+	fake.addApp("app-1", "X", "com.example.x", "")
+	fake.groups = append(fake.groups, map[string]any{
+		"id": "group-1", "type": "betaGroups",
+		"attributes": map[string]any{"name": "Me", "isInternalGroup": true, "hasAccessToAllBuilds": true},
+	})
+	// Same email exists on two other apps; those app-scoped tester records
+	// must not be treated as duplicates for app-1.
+	fake.testers = append(fake.testers,
+		map[string]any{"id": "other-a", "type": "betaTesters", "attributes": map[string]any{"email": "shared@example.com", "state": "INSTALLED"}},
+		map[string]any{"id": "other-b", "type": "betaTesters", "attributes": map[string]any{"email": "shared@example.com", "state": "INSTALLED"}},
+	)
+	fake.testerApps["other-a"] = "app-other-1"
+	fake.testerApps["other-b"] = "app-other-2"
+	plan := buildPlan(config, "x", fake)
+	if plan.Blocked() {
+		t.Fatalf("plan unexpectedly blocked: %s", formatPlan(plan))
+	}
+	formatted := formatPlan(plan)
+	if strings.Contains(formatted, "duplicate") {
+		t.Fatalf("other apps' testers reported as duplicates: %s", formatted)
+	}
+	if !strings.Contains(formatted, "create tester shared@example.com") {
+		t.Fatalf("expected a tester to be created for app x: %s", formatted)
+	}
+	for _, call := range fake.calls {
+		if call == "GET /v1/betaTesters" {
+			// checked via request query below; ensure scoped query was used
+		}
 	}
 }

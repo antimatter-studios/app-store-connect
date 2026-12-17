@@ -272,8 +272,9 @@ func listGroupTesters(c Client, groupID string) ([]map[string]any, error) {
 	return items(resp), nil
 }
 
-func findTestersByEmail(c Client, email string) ([]map[string]any, error) {
+func findTestersByEmail(c Client, appID, email string) ([]map[string]any, error) {
 	params := url.Values{}
+	params.Set("filter[apps]", appID)
 	params.Set("filter[email]", email)
 	params.Set("fields[betaTesters]", "email,firstName,lastName,inviteType,state")
 	params.Set("limit", "10")
@@ -845,7 +846,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 	}
 
 	for _, desired := range app.Testers {
-		matches, err := findTestersByEmail(c, desired.Email)
+		matches, err := findTestersByEmail(c, appID, desired.Email)
 		if err != nil {
 			plan.Entries = append(plan.Entries, Entry{Status: "error", Text: err.Error()})
 			continue

@@ -282,7 +282,7 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 		}
 
 		for _, desired := range app.Testers {
-			matches, err := findTestersByEmail(c, desired.Email)
+			matches, err := findTestersByEmail(c, appID, desired.Email)
 			if err != nil {
 				return nil, warnings, err
 			}

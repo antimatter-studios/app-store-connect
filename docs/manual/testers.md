@@ -3,6 +3,10 @@
 `apps.<key>.testers[]` declares testers by `email`, with optional `first_name`,
 `last_name` and `beta_groups` (names of declared beta groups).
 
+Tester lookup is scoped to the configured app (`filter[apps]`): App Store
+Connect keeps a separate beta-tester record per app, so the same email on another
+app is not a duplicate and is never modified or deleted by this tool.
+
 ## Automated apply
 
 - A missing tester is created and added to the configured beta groups.

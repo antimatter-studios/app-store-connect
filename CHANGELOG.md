@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.1 - 2026-12-17
+
+- Scope beta tester lookup to the configured app (`filter[apps]`). App Store
+  Connect keeps app-scoped tester records, so the same email on other apps is
+  not a duplicate and is left untouched.
+
 ## v0.4.0 - 2026-12-17
 
 - Manage App Store Connect metadata/localisations, app categories, age rating,
