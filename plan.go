@@ -167,7 +167,7 @@ func listVersions(c Client, appID, version, platform string) ([]map[string]any, 
 	params := url.Values{}
 	params.Set("filter[platform]", platform)
 	params.Set("filter[versionString]", version)
-	params.Set("fields[appStoreVersions]", "versionString,platform,appStoreState,appVersionState,releaseType,copyright")
+	params.Set("fields[appStoreVersions]", "versionString,platform,appStoreState,appVersionState,releaseType,copyright,earliestReleaseDate")
 	params.Set("limit", "10")
 	// App-scoped collection: /v1/appStoreVersions collection listing is
 	// forbidden for App Manager keys, but the app's own collection works.
@@ -355,10 +355,13 @@ func selectBuild(attach *AttachBuildConfig, builds []Build) (*Build, string) {
 }
 
 type MetadataCurrent struct {
-	Copyright    string
-	VersionAttrs map[string]string
-	AppInfoAttrs map[string]string
-	Available    bool
+	Copyright       string
+	VersionAttrs    map[string]string
+	AppInfoAttrs    map[string]string
+	Available       bool
+	VersionLocaleID string
+	AppInfoID       string
+	AppInfoLocaleID string
 }
 
 func readMetadata(c Client, appID, versionID, locale string, versionAttrs map[string]any) MetadataCurrent {
@@ -375,6 +378,7 @@ func readMetadata(c Client, appID, versionID, locale string, versionAttrs map[st
 		params.Set("limit", "10")
 		if resp, err := c.Do("GET", query(fmt.Sprintf("v1/appStoreVersions/%s/appStoreVersionLocalizations", versionID), params), nil); err == nil {
 			if locs := items(resp); len(locs) > 0 {
+				current.VersionLocaleID = idOf(locs[0])
 				a := attrs(locs[0])
 				current.VersionAttrs["description"] = asString(a["description"])
 				current.VersionAttrs["keywords"] = asString(a["keywords"])
@@ -401,15 +405,20 @@ func readMetadata(c Client, appID, versionID, locale string, versionAttrs map[st
 					break
 				}
 			}
+			current.AppInfoID = idOf(chosen)
 			lparams := url.Values{}
 			lparams.Set("filter[locale]", locale)
-			lparams.Set("fields[appInfoLocalizations]", "locale,name,subtitle,privacyPolicyUrl")
+			lparams.Set("fields[appInfoLocalizations]", "locale,name,subtitle,privacyPolicyUrl,privacyChoicesUrl,privacyPolicyText")
 			lparams.Set("limit", "10")
-			if lresp, err := c.Do("GET", query(fmt.Sprintf("v1/appInfos/%s/appInfoLocalizations", idOf(chosen)), lparams), nil); err == nil {
+			if lresp, err := c.Do("GET", query(fmt.Sprintf("v1/appInfos/%s/appInfoLocalizations", current.AppInfoID), lparams), nil); err == nil {
 				if locs := items(lresp); len(locs) > 0 {
+					current.AppInfoLocaleID = idOf(locs[0])
 					a := attrs(locs[0])
+					current.AppInfoAttrs["name"] = asString(a["name"])
 					current.AppInfoAttrs["subtitle"] = asString(a["subtitle"])
 					current.AppInfoAttrs["privacy_policy_url"] = asString(a["privacyPolicyUrl"])
+					current.AppInfoAttrs["privacy_choices_url"] = asString(a["privacyChoicesUrl"])
+					current.AppInfoAttrs["privacy_policy_text"] = asString(a["privacyPolicyText"])
 				}
 			}
 		}
@@ -427,8 +436,10 @@ var versionMetadataKeys = map[string]string{
 }
 
 var appMetadataKeys = map[string]string{
-	"subtitle":           "subtitle",
-	"privacy_policy_url": "privacy_policy_url",
+	"subtitle":            "subtitle",
+	"privacy_policy_url":  "privacy_policy_url",
+	"privacy_choices_url": "privacy_choices_url",
+	"privacy_policy_text": "privacy_policy_text",
 }
 
 var versionFieldLabels = map[string]string{
@@ -483,7 +494,23 @@ func metadataManualSteps(plan *Plan, app AppConfig, appID, versionID, version, l
 	}
 }
 
+func versionAttributes(v VersionConfig) map[string]any {
+	attrs := map[string]any{
+		"platform":      v.Platform,
+		"versionString": string(v.Version),
+		"releaseType":   v.ReleaseType,
+	}
+	if raw, ok := v.Metadata["copyright"]; ok && raw != "" {
+		attrs["copyright"] = string(raw)
+	}
+	if v.EarliestReleaseDate != "" {
+		attrs["earliestReleaseDate"] = v.EarliestReleaseDate
+	}
+	return attrs
+}
+
 func buildPlan(config *Config, key string, c Client) *Plan {
+	planClient = c
 	app := config.Apps[key]
 	plan := &Plan{
 		AppKey: key, AppName: app.Name, BundleID: app.BundleID,
@@ -536,29 +563,17 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 		plan.Entries = append(plan.Entries, Entry{Status: "ok", Text: fmt.Sprintf("app %s (%s) exists", app.AppStoreName, app.BundleID)})
 	}
 
-	// App-level metadata is always manual-only in this tool; read current values
-	// for the app info localization so the report is a real diff.
+	// App-level metadata, categories, age rating and export compliance.
 	var appInfoCurrent MetadataCurrent
-	if len(app.Metadata) > 0 {
+	if len(app.Metadata) > 0 || app.Categories != nil || len(app.AgeRating) > 0 {
 		appInfoCurrent = readAppInfoMetadata(c, appID, app.PrimaryLocale)
-		for _, field := range sortedKeys(app.Metadata) {
-			desired := string(app.Metadata[field])
-			current := ""
-			location := fmt.Sprintf("App Store Connect > %s > App Information > metadata.%s (set manually; no API mapping)", app.AppStoreName, field)
-			if _, ok := appMetadataKeys[field]; ok {
-				current = appInfoCurrent.AppInfoAttrs[field]
-				label := field
-				if field == "subtitle" {
-					label = "Subtitle"
-				} else if field == "privacy_policy_url" {
-					label = "Privacy Policy URL"
-				}
-				location = fmt.Sprintf("App Store Connect > %s > App Information > %s > %s", app.AppStoreName, app.PrimaryLocale, label)
-			}
-			plan.AddManual("app > metadata."+field, current, desired, location,
-				fmt.Sprintf("https://appstoreconnect.apple.com/apps/%s/appinfo", appID), "metadata")
-		}
 	}
+	if len(app.Metadata) > 0 {
+		planAppMetadata(plan, app, appID, appInfoCurrent)
+	}
+	planCategories(plan, app, appInfoCurrent)
+	planAgeRating(plan, app, appInfoCurrent)
+	planExportCompliance(plan, app, appID)
 
 	for _, desired := range app.Versions {
 		versionString := string(desired.Version)
@@ -597,12 +612,8 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 				Description: "create " + title,
 				Run: func(c Client, context *PlanContext) error {
 					body := map[string]any{"data": map[string]any{
-						"type": "appStoreVersions",
-						"attributes": map[string]any{
-							"platform":      desiredCopy.Platform,
-							"versionString": string(desiredCopy.Version),
-							"releaseType":   desiredCopy.ReleaseType,
-						},
+						"type":       "appStoreVersions",
+						"attributes": versionAttributes(desiredCopy),
 						"relationships": map[string]any{
 							"app": map[string]any{"data": map[string]any{"type": "apps", "id": context.AppID}},
 						},
@@ -676,9 +687,36 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 			}
 		}
 
+		if versionID != "" {
+			updates := map[string]any{}
+			if currentRelease := asString(versionAttrs["releaseType"]); currentRelease != "" && currentRelease != desired.ReleaseType {
+				updates["releaseType"] = desired.ReleaseType
+			}
+			if desired.EarliestReleaseDate != "" && asString(versionAttrs["earliestReleaseDate"]) != desired.EarliestReleaseDate {
+				updates["earliestReleaseDate"] = desired.EarliestReleaseDate
+			}
+			if len(updates) > 0 {
+				vid := versionID
+				attrsCopy := cloneAnyMap(updates)
+				desc := fmt.Sprintf("update %s (%s)", title, changeSummary(updates))
+				action := &Action{Kind: "update_version", Description: desc, Run: func(c Client, context *PlanContext) error {
+					_, err := c.Do("PATCH", fmt.Sprintf("v1/appStoreVersions/%s", vid), map[string]any{
+						"data": map[string]any{"type": "appStoreVersions", "id": vid, "attributes": attrsCopy},
+					})
+					return err
+				}}
+				plan.Entries = append(plan.Entries, Entry{Status: "plan", Text: desc, Action: action})
+			}
+		}
+		current := readMetadata(c, appID, versionID, desired.Locale, versionAttrs)
 		if len(desired.Metadata) > 0 {
-			current := readMetadata(c, appID, versionID, desired.Locale, versionAttrs)
-			metadataManualSteps(plan, app, appID, versionID, versionString, desired.Locale, versionString, desired.Metadata, current)
+			planVersionMetadata(plan, app, appID, versionID, vkey, versionString, desired.Locale, title, desired.Metadata, current, config.BaseDir)
+		}
+		if len(desired.Screenshots) > 0 {
+			planScreenshots(plan, app, versionID, vkey, title, desired.Locale, config.BaseDir, desired.Screenshots, current)
+		}
+		if desired.ReviewDetails != nil {
+			planReviewDetails(plan, app, versionID, vkey, title, desired.ReviewDetails)
 		}
 	}
 
@@ -969,11 +1007,12 @@ func readAppInfoMetadata(c Client, appID, locale string) MetadataCurrent {
 			break
 		}
 	}
+	current.AppInfoID = idOf(chosen)
 	lparams := url.Values{}
 	lparams.Set("filter[locale]", locale)
-	lparams.Set("fields[appInfoLocalizations]", "locale,name,subtitle,privacyPolicyUrl")
+	lparams.Set("fields[appInfoLocalizations]", "locale,name,subtitle,privacyPolicyUrl,privacyChoicesUrl,privacyPolicyText")
 	lparams.Set("limit", "10")
-	lresp, err := c.Do("GET", query(fmt.Sprintf("v1/appInfos/%s/appInfoLocalizations", idOf(chosen)), lparams), nil)
+	lresp, err := c.Do("GET", query(fmt.Sprintf("v1/appInfos/%s/appInfoLocalizations", current.AppInfoID), lparams), nil)
 	if err != nil {
 		return current
 	}
@@ -981,9 +1020,13 @@ func readAppInfoMetadata(c Client, appID, locale string) MetadataCurrent {
 	if len(locs) == 0 {
 		return current
 	}
+	current.AppInfoLocaleID = idOf(locs[0])
 	a := attrs(locs[0])
+	current.AppInfoAttrs["name"] = asString(a["name"])
 	current.AppInfoAttrs["subtitle"] = asString(a["subtitle"])
 	current.AppInfoAttrs["privacy_policy_url"] = asString(a["privacyPolicyUrl"])
+	current.AppInfoAttrs["privacy_choices_url"] = asString(a["privacyChoicesUrl"])
+	current.AppInfoAttrs["privacy_policy_text"] = asString(a["privacyPolicyText"])
 	current.Available = true
 	return current
 }

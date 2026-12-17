@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0 - 2026-12-17
+
+- Manage App Store Connect metadata/localisations, app categories, age rating,
+  App Review details, export compliance declarations and screenshot upload sync
+  (checksums, delivery state, export support).
+- Add embedded help topics `api-fields` and `screenshots`; update `metadata`,
+  `versions`, `config` and `troubleshooting` docs for the new API coverage and
+  manual-only areas.
+- Keep value-source resolution, redaction, credentials precedence and tests.
+
 ## v0.3.0 - 2026-12-17
 
 - Resolve App Store Connect credentials from Trove when configured/available

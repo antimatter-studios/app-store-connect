@@ -12,24 +12,30 @@ type ExportFile struct {
 }
 
 type ExportApp struct {
-	Name          string                  `yaml:"name"`
-	BundleID      string                  `yaml:"bundle_id"`
-	AppStoreName  string                  `yaml:"app_store_name,omitempty"`
-	SKU           string                  `yaml:"sku,omitempty"`
-	PrimaryLocale string                  `yaml:"primary_locale,omitempty"`
-	Versions      []ExportVersion         `yaml:"versions,omitempty"`
-	BetaGroups    []ExportGroup           `yaml:"beta_groups,omitempty"`
-	Testers       []ExportTester          `yaml:"testers,omitempty"`
-	Metadata      map[string]ScalarString `yaml:"metadata,omitempty"`
+	Name             string                  `yaml:"name"`
+	BundleID         string                  `yaml:"bundle_id"`
+	AppStoreName     string                  `yaml:"app_store_name,omitempty"`
+	SKU              string                  `yaml:"sku,omitempty"`
+	PrimaryLocale    string                  `yaml:"primary_locale,omitempty"`
+	Versions         []ExportVersion         `yaml:"versions,omitempty"`
+	BetaGroups       []ExportGroup           `yaml:"beta_groups,omitempty"`
+	Testers          []ExportTester          `yaml:"testers,omitempty"`
+	Metadata         map[string]ScalarString `yaml:"metadata,omitempty"`
+	Categories       *CategoriesConfig       `yaml:"categories,omitempty"`
+	AgeRating        map[string]any          `yaml:"age_rating,omitempty"`
+	ExportCompliance *ExportComplianceConfig `yaml:"export_compliance,omitempty"`
 }
 
 type ExportVersion struct {
-	Version     ScalarString            `yaml:"version"`
-	Platform    string                  `yaml:"platform,omitempty"`
-	Locale      string                  `yaml:"locale,omitempty"`
-	ReleaseType string                  `yaml:"release_type,omitempty"`
-	AttachBuild *AttachBuildConfig      `yaml:"attach_build,omitempty"`
-	Metadata    map[string]ScalarString `yaml:"metadata,omitempty"`
+	Version             ScalarString                  `yaml:"version"`
+	Platform            string                        `yaml:"platform,omitempty"`
+	Locale              string                        `yaml:"locale,omitempty"`
+	ReleaseType         string                        `yaml:"release_type,omitempty"`
+	EarliestReleaseDate string                        `yaml:"earliest_release_date,omitempty"`
+	AttachBuild         *AttachBuildConfig            `yaml:"attach_build,omitempty"`
+	Metadata            map[string]ScalarString       `yaml:"metadata,omitempty"`
+	Screenshots         map[string][]ScreenshotConfig `yaml:"screenshots,omitempty"`
+	ReviewDetails       *ReviewDetailsConfig          `yaml:"review_details,omitempty"`
 }
 
 type ExportGroup struct {
@@ -91,17 +97,41 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 			exported.PrimaryLocale = app.PrimaryLocale
 		}
 
+		var appInfoCurrent MetadataCurrent
+		if len(app.Metadata) > 0 || app.Categories != nil || len(app.AgeRating) > 0 {
+			appInfoCurrent = readAppInfoMetadata(c, appID, app.PrimaryLocale)
+		}
 		if len(app.Metadata) > 0 {
-			current := readAppInfoMetadata(c, appID, app.PrimaryLocale)
 			exported.Metadata = map[string]ScalarString{}
 			for _, field := range sortedKeys(app.Metadata) {
 				if _, ok := appMetadataKeys[field]; ok {
-					exported.Metadata[field] = ScalarString(current.AppInfoAttrs[field])
+					exported.Metadata[field] = ScalarString(appInfoCurrent.AppInfoAttrs[field])
 				}
 			}
 			if len(exported.Metadata) == 0 {
 				exported.Metadata = nil
 			}
+		}
+		if app.Categories != nil {
+			cats, err := exportCategories(c, appInfoCurrent.AppInfoID, app.Categories)
+			if err != nil {
+				return nil, warnings, err
+			}
+			exported.Categories = cats
+		}
+		if len(app.AgeRating) > 0 {
+			age, err := exportAgeRating(c, appInfoCurrent.AppInfoID, app.AgeRating)
+			if err != nil {
+				return nil, warnings, err
+			}
+			exported.AgeRating = age
+		}
+		if app.ExportCompliance != nil {
+			compliance, err := exportExportCompliance(c, appID, app.ExportCompliance)
+			if err != nil {
+				return nil, warnings, err
+			}
+			exported.ExportCompliance = compliance
 		}
 
 		var allBuilds []Build
@@ -169,8 +199,8 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 				}
 				ev.AttachBuild = attach
 			}
+			current := readMetadata(c, appID, versionID, desired.Locale, versionAttrs)
 			if len(desired.Metadata) > 0 {
-				current := readMetadata(c, appID, versionID, desired.Locale, versionAttrs)
 				ev.Metadata = map[string]ScalarString{}
 				for _, field := range sortedKeys(desired.Metadata) {
 					value := ""
@@ -181,11 +211,28 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 						if _, ok := versionMetadataKeys[field]; ok {
 							value = current.VersionAttrs[field]
 						} else if _, ok := appMetadataKeys[field]; ok {
-							value = current.AppInfoAttrs[field]
+							value = appInfoCurrent.AppInfoAttrs[field]
 						}
 					}
 					ev.Metadata[field] = ScalarString(value)
 				}
+			}
+			if desired.EarliestReleaseDate != "" {
+				ev.EarliestReleaseDate = asString(versionAttrs["earliestReleaseDate"])
+			}
+			if len(desired.Screenshots) > 0 {
+				shots, err := exportScreenshots(c, versionID, desired.Locale, desired.Screenshots)
+				if err != nil {
+					return nil, warnings, err
+				}
+				ev.Screenshots = shots
+			}
+			if desired.ReviewDetails != nil {
+				rd, err := exportReviewDetails(c, versionID, desired.ReviewDetails)
+				if err != nil {
+					return nil, warnings, err
+				}
+				ev.ReviewDetails = rd
 			}
 			exported.Versions = append(exported.Versions, ev)
 		}

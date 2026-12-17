@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -12,27 +14,40 @@ import (
 )
 
 type fakeClient struct {
-	apps          []map[string]any
-	versions      []map[string]any
-	builds        []map[string]any
-	attached      map[string]string // version id -> build id
-	groups        []map[string]any
-	groupTesters  map[string][]string
-	testers       []map[string]any
-	versionLocale map[string]any
-	appInfoLocale map[string]any
-	calls         []string
-	nextID        int
-	appInfoState  string
+	apps           []map[string]any
+	versions       []map[string]any
+	builds         []map[string]any
+	attached       map[string]string // version id -> build id
+	groups         []map[string]any
+	groupTesters   map[string][]string
+	testers        []map[string]any
+	versionLocale  map[string]any
+	appInfoLocale  map[string]any
+	calls          []string
+	nextID         int
+	appInfoState   string
+	categories     map[string]string
+	ageRating      map[string]any
+	ageRatingID    string
+	reviewDetails  map[string]any
+	encryption     []map[string]any
+	screenshotSets map[string]map[string]string // locID -> display -> setID
+	screenshots    map[string][]map[string]any  // setID -> shots
+	uploads        []string
 }
 
 func newFakeClient() *fakeClient {
 	return &fakeClient{
-		attached:      map[string]string{},
-		groupTesters:  map[string][]string{},
-		versionLocale: map[string]any{},
-		appInfoLocale: map[string]any{},
-		appInfoState:  "PREPARE_FOR_SUBMISSION",
+		attached:       map[string]string{},
+		groupTesters:   map[string][]string{},
+		versionLocale:  map[string]any{},
+		appInfoLocale:  map[string]any{},
+		appInfoState:   "PREPARE_FOR_SUBMISSION",
+		categories:     map[string]string{},
+		ageRating:      map[string]any{},
+		ageRatingID:    "age-1",
+		screenshotSets: map[string]map[string]string{},
+		screenshots:    map[string][]map[string]any{},
 	}
 }
 
@@ -109,7 +124,7 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 	p := u.Path
 	q := u.Query()
 	f.calls = append(f.calls, method+" "+p)
-	if method == "DELETE" || strings.Contains(p, "reviewSubmission") {
+	if (method == "DELETE" && !strings.HasPrefix(p, "/v1/appScreenshots/")) || strings.Contains(p, "reviewSubmission") {
 		return nil, fmt.Errorf("forbidden call in test: %s %s", method, p)
 	}
 	switch {
@@ -136,6 +151,19 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		}
 		return map[string]any{"data": data}, nil
 
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appStoreVersions/") && !strings.Contains(p, "/relationships/") && !strings.HasSuffix(p, "/appStoreReviewDetail"):
+		id := strings.TrimPrefix(p, "/v1/appStoreVersions/")
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for _, v := range f.versions {
+			if idOf(v) == id {
+				for k, val := range a {
+					attrs(v)[k] = val
+				}
+				return map[string]any{"data": cloneMap(v)}, nil
+			}
+		}
+		return nil, &APIError{Status: 404, Message: "version not found"}
+
 	case method == "POST" && p == "/v1/appStoreVersions":
 		m := asMap(body)
 		data := asMap(m["data"])
@@ -145,7 +173,9 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		f.nextID++
 		id := fmt.Sprintf("version-%d", f.nextID)
 		f.addVersion(id, appID, asString(a["versionString"]), asString(a["platform"]), "PREPARE_FOR_SUBMISSION")
-		f.versions[len(f.versions)-1]["attributes"].(map[string]any)["releaseType"] = asString(a["releaseType"])
+		for k, v := range a {
+			f.versions[len(f.versions)-1]["attributes"].(map[string]any)[k] = v
+		}
 		return map[string]any{"data": cloneMap(f.versions[len(f.versions)-1])}, nil
 
 	case method == "GET" && strings.HasPrefix(p, "/v1/appStoreVersions/") && strings.HasSuffix(p, "/build"):
@@ -292,20 +322,217 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		if len(f.versionLocale) == 0 {
 			return map[string]any{"data": []any{}}, nil
 		}
-		return map[string]any{"data": []any{map[string]any{"id": "loc-1", "type": "appStoreVersionLocalizations", "attributes": f.versionLocale}}}, nil
+		if loc := q.Get("filter[locale]"); loc != "" && asString(f.versionLocale["locale"]) != loc {
+			return map[string]any{"data": []any{}}, nil
+		}
+		return map[string]any{"data": []any{map[string]any{"id": "loc-1", "type": "appStoreVersionLocalizations", "attributes": cloneMap(f.versionLocale)}}}, nil
 
-	case method == "GET" && p == "/v1/apps/app-1/appInfos" || strings.HasPrefix(p, "/v1/apps/") && strings.HasSuffix(p, "/appInfos"):
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appStoreVersionLocalizations/"):
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for k, v := range a {
+			f.versionLocale[k] = v
+		}
+		return map[string]any{"data": map[string]any{"id": "loc-1", "type": "appStoreVersionLocalizations", "attributes": cloneMap(f.versionLocale)}}, nil
+
+	case method == "POST" && p == "/v1/appStoreVersionLocalizations":
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		f.versionLocale = cloneMap(a)
+		return map[string]any{"data": map[string]any{"id": "loc-1", "type": "appStoreVersionLocalizations", "attributes": cloneMap(f.versionLocale)}}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/apps/") && strings.HasSuffix(p, "/appInfos"):
+		rels := map[string]any{}
+		for field, id := range f.categories {
+			rels[field] = map[string]any{"data": map[string]any{"type": "appCategories", "id": id}}
+		}
 		return map[string]any{"data": []any{map[string]any{
 			"id": "info-1", "type": "appInfos", "attributes": map[string]any{"appStoreState": f.appInfoState},
+			"relationships": rels,
 		}}}, nil
 
-	case method == "GET" && strings.HasSuffix(p, "/appInfoLocalizations"):
+	case method == "GET" && strings.HasPrefix(p, "/v1/appInfos/") && strings.HasSuffix(p, "/appInfoLocalizations"):
 		if len(f.appInfoLocale) == 0 {
 			return map[string]any{"data": []any{}}, nil
 		}
-		return map[string]any{"data": []any{map[string]any{"id": "apploc-1", "type": "appInfoLocalizations", "attributes": f.appInfoLocale}}}, nil
+		if loc := q.Get("filter[locale]"); loc != "" && asString(f.appInfoLocale["locale"]) != loc {
+			return map[string]any{"data": []any{}}, nil
+		}
+		return map[string]any{"data": []any{map[string]any{"id": "apploc-1", "type": "appInfoLocalizations", "attributes": cloneMap(f.appInfoLocale)}}}, nil
+
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appInfoLocalizations/"):
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for k, v := range a {
+			f.appInfoLocale[k] = v
+		}
+		return map[string]any{"data": map[string]any{"id": "apploc-1", "type": "appInfoLocalizations", "attributes": cloneMap(f.appInfoLocale)}}, nil
+
+	case method == "POST" && p == "/v1/appInfoLocalizations":
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		f.appInfoLocale = cloneMap(a)
+		return map[string]any{"data": map[string]any{"id": "apploc-1", "type": "appInfoLocalizations", "attributes": cloneMap(f.appInfoLocale)}}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appInfos/") && strings.Contains(p, "/relationships/"):
+		field := p[strings.LastIndex(p, "/")+1:]
+		if id := f.categories[field]; id != "" {
+			return map[string]any{"data": map[string]any{"type": "appCategories", "id": id}}, nil
+		}
+		return map[string]any{"data": nil}, nil
+
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appInfos/") && !strings.Contains(p, "/relationships/"):
+		rels := asMap(asMap(asMap(body)["data"])["relationships"])
+		for field, raw := range rels {
+			if id := idOf(asMap(asMap(raw)["data"])); id != "" {
+				f.categories[field] = id
+			}
+		}
+		return map[string]any{"data": map[string]any{"id": "info-1", "type": "appInfos"}}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appInfos/") && strings.HasSuffix(p, "/ageRatingDeclaration"):
+		return map[string]any{"data": map[string]any{"id": f.ageRatingID, "type": "ageRatingDeclarations", "attributes": cloneMap(f.ageRating)}}, nil
+
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/ageRatingDeclarations/"):
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for k, v := range a {
+			f.ageRating[k] = v
+		}
+		return map[string]any{"data": map[string]any{"id": f.ageRatingID, "type": "ageRatingDeclarations", "attributes": cloneMap(f.ageRating)}}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appStoreVersions/") && strings.HasSuffix(p, "/appStoreReviewDetail"):
+		if f.reviewDetails == nil {
+			return map[string]any{"data": nil}, nil
+		}
+		return map[string]any{"data": map[string]any{"id": "review-1", "type": "appStoreReviewDetails", "attributes": cloneMap(f.reviewDetails)}}, nil
+
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appStoreReviewDetails/"):
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for k, v := range a {
+			f.reviewDetails[k] = v
+		}
+		return map[string]any{"data": map[string]any{"id": "review-1", "type": "appStoreReviewDetails", "attributes": cloneMap(f.reviewDetails)}}, nil
+
+	case method == "POST" && p == "/v1/appStoreReviewDetails":
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		f.reviewDetails = cloneMap(a)
+		return map[string]any{"data": map[string]any{"id": "review-1", "type": "appStoreReviewDetails", "attributes": cloneMap(f.reviewDetails)}}, nil
+
+	case method == "GET" && p == "/v1/appEncryptionDeclarations":
+		var data []any
+		for _, d := range f.encryption {
+			data = append(data, cloneMap(d))
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/appEncryptionDeclarations":
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		f.nextID++
+		decl := map[string]any{"id": fmt.Sprintf("decl-%d", f.nextID), "type": "appEncryptionDeclarations", "attributes": cloneMap(a)}
+		f.encryption = append(f.encryption, decl)
+		return map[string]any{"data": cloneMap(decl)}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appStoreVersionLocalizations/") && strings.HasSuffix(p, "/appScreenshotSets"):
+		locID := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/appStoreVersionLocalizations/"), "/appScreenshotSets")
+		sets := f.screenshotSets[locID]
+		if sets == nil {
+			f.screenshotSets[locID] = map[string]string{}
+			sets = f.screenshotSets[locID]
+		}
+		var data []any
+		for _, display := range sortedKeys(sets) {
+			data = append(data, map[string]any{"id": sets[display], "type": "appScreenshotSets", "attributes": map[string]any{"screenshotDisplayType": display}})
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/appScreenshotSets":
+		data := asMap(asMap(body)["data"])
+		a := asMap(data["attributes"])
+		rel := asMap(asMap(asMap(data["relationships"])["appStoreVersionLocalization"])["data"])
+		locID := idOf(rel)
+		if f.screenshotSets[locID] == nil {
+			f.screenshotSets[locID] = map[string]string{}
+		}
+		display := asString(a["screenshotDisplayType"])
+		f.nextID++
+		id := fmt.Sprintf("set-%d", f.nextID)
+		f.screenshotSets[locID][display] = id
+		return map[string]any{"data": map[string]any{"id": id, "type": "appScreenshotSets", "attributes": map[string]any{"screenshotDisplayType": display}}}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appScreenshotSets/") && strings.HasSuffix(p, "/appScreenshots"):
+		setID := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/appScreenshotSets/"), "/appScreenshots")
+		var data []any
+		for _, shot := range f.screenshots[setID] {
+			data = append(data, cloneMap(shot))
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/appScreenshots":
+		data := asMap(asMap(body)["data"])
+		a := asMap(data["attributes"])
+		setID := idOf(asMap(asMap(asMap(data["relationships"])["appScreenshotSet"])["data"]))
+		f.nextID++
+		id := fmt.Sprintf("shot-%d", f.nextID)
+		shot := map[string]any{"id": id, "type": "appScreenshots", "attributes": map[string]any{
+			"fileName": asString(a["fileName"]), "fileSize": a["fileSize"],
+			"uploadOperations": []any{map[string]any{
+				"method": "PUT", "url": "https://upload.example/" + id,
+				"offset": float64(0), "length": a["fileSize"],
+				"requestHeaders": []any{map[string]any{"name": "Content-Type", "value": "image/png"}},
+			}},
+			"assetDeliveryState": map[string]any{"state": "AWAITING_UPLOAD"},
+		}}
+		f.screenshots[setID] = append(f.screenshots[setID], shot)
+		return map[string]any{"data": cloneMap(shot)}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/appScreenshots/"):
+		id := strings.TrimPrefix(p, "/v1/appScreenshots/")
+		if i := strings.Index(id, "?"); i >= 0 {
+			id = id[:i]
+		}
+		for _, shots := range f.screenshots {
+			for _, shot := range shots {
+				if idOf(shot) == id {
+					return map[string]any{"data": cloneMap(shot)}, nil
+				}
+			}
+		}
+		return nil, &APIError{Status: 404, Message: "screenshot not found"}
+
+	case method == "PATCH" && strings.HasPrefix(p, "/v1/appScreenshots/"):
+		id := strings.TrimPrefix(p, "/v1/appScreenshots/")
+		a := asMap(asMap(asMap(body)["data"])["attributes"])
+		for _, shots := range f.screenshots {
+			for _, shot := range shots {
+				if idOf(shot) == id {
+					sa := attrs(shot)
+					if cs, ok := a["sourceFileChecksum"]; ok {
+						sa["sourceFileChecksum"] = cs
+					}
+					if up, ok := a["uploaded"]; ok && asBool(up) {
+						sa["assetDeliveryState"] = map[string]any{"state": "COMPLETE"}
+					}
+					return map[string]any{"data": cloneMap(shot)}, nil
+				}
+			}
+		}
+		return nil, &APIError{Status: 404, Message: "screenshot not found"}
+
+	case method == "DELETE" && strings.HasPrefix(p, "/v1/appScreenshots/"):
+		id := strings.TrimPrefix(p, "/v1/appScreenshots/")
+		for setID, shots := range f.screenshots {
+			for i, shot := range shots {
+				if idOf(shot) == id {
+					f.screenshots[setID] = append(shots[:i], shots[i+1:]...)
+					return map[string]any{}, nil
+				}
+			}
+		}
+		return nil, &APIError{Status: 404, Message: "screenshot not found"}
 	}
 	return nil, fmt.Errorf("unhandled fake route: %s %s", method, p)
+}
+
+func (f *fakeClient) Upload(method, uploadURL string, headers map[string]string, body []byte) error {
+	f.calls = append(f.calls, "UPLOAD "+method+" "+uploadURL)
+	f.uploads = append(f.uploads, fmt.Sprintf("%s:%d", uploadURL, len(body)))
+	return nil
 }
 
 func (f *fakeClient) count(method string) int {
@@ -596,21 +823,30 @@ func TestManualStepsAndFormatting(t *testing.T) {
 			t.Fatalf("bad manual step help topic %q: %#v", step.HelpTopic, step)
 		}
 	}
-	assertManual("version 1.0 > metadata.copyright", "(empty)", "2026 Antimatter Studios", "App Store > Copyright")
-	assertManual("version 1.0 > metadata.description", "Old description", "A vault manager", "App Store > en-US > Description")
 	assertManual("version 1.0 > metadata.privacy_policy_url", "(empty)", "https://example.com/privacy", "App Information")
 	assertManual("version 1.0 > metadata.custom_note", "(empty)", "keep me manual", "metadata.custom_note")
-	assertManual("app > metadata.subtitle", "Old subtitle", "Passwords and secrets", "App Information")
 	formatted := formatPlan(plan)
 	assertManualHelpTopics(t, plan)
-	for _, expected := range []string{"Automated:", "Manual:", "Current:", "Desired:", "Where:", "Link:", "Help:", "asc help metadata", "https://appstoreconnect.apple.com/apps/app-1/"} {
+	for _, expected := range []string{"Automated:", "Manual:", "Current:", "Desired:", "Where:", "Link:", "Help:", "asc help metadata", "https://appstoreconnect.apple.com/apps/app-1/", "update app metadata", "update version 1.0 (IOS) localization", "set version 1.0 (IOS) copyright"} {
 		if !strings.Contains(formatted, expected) {
 			t.Fatalf("plan output missing %q:\n%s", expected, formatted)
 		}
 	}
+	if plan.Changes() != 3 {
+		t.Fatalf("expected 3 automated changes, got:\n%s", formatted)
+	}
 	// Manual-only fields do not block automated apply.
-	if plan.Changes() != 0 {
-		t.Fatalf("expected no automated changes, got:\n%s", formatted)
+	if err := applyPlan(plan, fake); err != nil {
+		t.Fatal(err)
+	}
+	if asString(fake.versionLocale["description"]) != "A vault manager" {
+		t.Fatalf("version localization not updated: %v", fake.versionLocale)
+	}
+	if asString(fake.appInfoLocale["subtitle"]) != "Passwords and secrets" {
+		t.Fatalf("app info localization not updated: %v", fake.appInfoLocale)
+	}
+	if asString(attrs(fake.versions[0])["copyright"]) != "2026 Antimatter Studios" {
+		t.Fatalf("version copyright not updated: %v", attrs(fake.versions[0]))
 	}
 }
 
@@ -712,6 +948,139 @@ func TestBuildSelectionBlockedStatesAndManualFallback(t *testing.T) {
 	}
 }
 
+func TestExtendedAPIFieldsAndScreenshots(t *testing.T) {
+	dir := t.TempDir()
+	shotPath := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(shotPath, []byte("fake-png-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "app-store-connect.yaml")
+	configYAML := `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    app_store_name: X
+    primary_locale: en-US
+    categories:
+      primary: UTILITIES
+      primary_subcategory_one: PRODUCTIVITY
+    age_rating:
+      advertising: false
+      alcohol_tobacco_or_drug_use_or_references: NONE
+      unrestricted_web_access: false
+    export_compliance:
+      app_description: A vault manager
+      contains_proprietary_cryptography: false
+      contains_third_party_cryptography: false
+      available_on_french_store: false
+    versions:
+      - version: "1.0"
+        platform: IOS
+        metadata:
+          description: A vault
+          keywords: password,keepass
+          support_url: https://example.com/support
+        screenshots:
+          APP_IPHONE_67:
+            - shot.png
+        review_details:
+          contact_first_name: Christopher
+          contact_email: chris@example.com
+          demo_account_required: false
+          notes: Review notes
+`
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeClient()
+	fake.addApp("app-1", "X", "com.example.x", "")
+	fake.addVersion("version-1", "app-1", "1.0", "IOS", "PREPARE_FOR_SUBMISSION")
+	fake.versionLocale = map[string]any{"locale": "en-US", "description": "", "keywords": "", "supportUrl": ""}
+	fake.ageRating = map[string]any{"advertising": nil, "alcoholTobaccoOrDrugUseOrReferences": nil, "unrestrictedWebAccess": nil}
+	plan := buildPlan(config, "x", fake)
+	if plan.Blocked() {
+		t.Fatalf("unexpected block:\n%s", formatPlan(plan))
+	}
+	if plan.Changes() == 0 {
+		t.Fatalf("expected changes:\n%s", formatPlan(plan))
+	}
+	if fake.count("POST") != 0 || fake.count("PATCH") != 0 || len(fake.uploads) != 0 {
+		t.Fatal("plan must be read-only")
+	}
+	if err := applyPlan(plan, fake); err != nil {
+		t.Fatal(err)
+	}
+	if fake.categories["primaryCategory"] != "UTILITIES" || fake.categories["primarySubcategoryOne"] != "PRODUCTIVITY" {
+		t.Fatalf("categories not updated: %v", fake.categories)
+	}
+	if fake.ageRating["advertising"] != false || fake.ageRating["unrestrictedWebAccess"] != false || fake.ageRating["alcoholTobaccoOrDrugUseOrReferences"] != "NONE" {
+		t.Fatalf("age rating not updated: %v", fake.ageRating)
+	}
+	if fake.reviewDetails["contactFirstName"] != "Christopher" || fake.reviewDetails["notes"] != "Review notes" {
+		t.Fatalf("review details not updated: %v", fake.reviewDetails)
+	}
+	if len(fake.encryption) != 1 {
+		t.Fatalf("export compliance not created: %v", fake.encryption)
+	}
+	if len(fake.uploads) != 1 || !strings.Contains(fake.uploads[0], ":14") {
+		t.Fatalf("screenshot upload missing: %v", fake.uploads)
+	}
+	recheck := buildPlan(config, "x", fake)
+	if recheck.Blocked() || recheck.Changes() != 0 {
+		t.Fatalf("not idempotent:\n%s", formatPlan(recheck))
+	}
+	// Verify the screenshot checksum was stored and export round-trips it.
+	sum := md5.Sum([]byte("fake-png-bytes"))
+	wantChecksum := hex.EncodeToString(sum[:])
+	foundShot := false
+	for _, shots := range fake.screenshots {
+		for _, shot := range shots {
+			if asString(attrs(shot)["sourceFileChecksum"]) == wantChecksum {
+				foundShot = true
+			}
+		}
+	}
+	if !foundShot {
+		t.Fatalf("screenshot checksum not committed: %v", fake.screenshots)
+	}
+	exported, _, err := ExportState(config, []string{"x"}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := dumpConfig(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadConfig(writeTempConfig(t, text))
+	if err != nil {
+		t.Fatalf("exported YAML invalid: %v\n%s", err, text)
+	}
+	stable := buildPlan(reloaded, "x", fake)
+	if stable.Blocked() || stable.Changes() != 0 {
+		t.Fatalf("exported config not stable:\n%s\n%s", formatPlan(stable), text)
+	}
+	// A missing local screenshot blocks with a clear error.
+	missingConfig := writeTempConfig(t, strings.Replace(configYAML, "shot.png", "missing.png", 1))
+	// config in a different temp dir: local path is relative to its config file.
+	missingConfig = filepath.Join(dir, "missing", "app-store-connect.yaml")
+	_ = os.MkdirAll(filepath.Dir(missingConfig), 0o755)
+	if err := os.WriteFile(missingConfig, []byte(strings.Replace(configYAML, "shot.png", "missing.png", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingLoaded, err := LoadConfig(missingConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingPlan := buildPlan(missingLoaded, "x", fake)
+	if !missingPlan.Blocked() {
+		t.Fatalf("missing screenshot should block:\n%s", formatPlan(missingPlan))
+	}
+}
+
 func TestStatusPlanApplyCommandRoutingWithTroveUnavailable(t *testing.T) {
 	// Credential checks must fail clearly before touching anything.
 	t.Setenv("ASC_KEY_ID", "")
@@ -736,8 +1105,8 @@ func TestExampleConfigParses(t *testing.T) {
 
 func TestEmbeddedHelpTopicsAndCLI(t *testing.T) {
 	expected := []string{
-		"app-creation", "beta-groups", "build-attachment", "config",
-		"metadata", "testers", "troubleshooting", "versions",
+		"api-fields", "app-creation", "beta-groups", "build-attachment", "config",
+		"metadata", "screenshots", "testers", "troubleshooting", "versions",
 	}
 	names := HelpTopicNames()
 	if len(names) != len(expected) {

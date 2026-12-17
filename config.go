@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -32,6 +33,7 @@ func (s *ScalarString) UnmarshalYAML(node *yaml.Node) error {
 
 type Config struct {
 	Apps        map[string]AppConfig `yaml:"apps"`
+	BaseDir     string               `yaml:"-"`
 	Credentials *CredentialsConfig   `yaml:"credentials,omitempty"`
 	cleanup     func()
 	mask        []string
@@ -59,24 +61,30 @@ func (c *Config) MaskValues() []string {
 }
 
 type AppConfig struct {
-	Name          string                  `yaml:"name"`
-	BundleID      string                  `yaml:"bundle_id"`
-	AppStoreName  string                  `yaml:"app_store_name,omitempty"`
-	SKU           string                  `yaml:"sku,omitempty"`
-	PrimaryLocale string                  `yaml:"primary_locale,omitempty"`
-	Versions      []VersionConfig         `yaml:"versions,omitempty"`
-	BetaGroups    []GroupConfig           `yaml:"beta_groups,omitempty"`
-	Testers       []TesterConfig          `yaml:"testers,omitempty"`
-	Metadata      map[string]ScalarString `yaml:"metadata,omitempty"`
+	Name             string                  `yaml:"name"`
+	BundleID         string                  `yaml:"bundle_id"`
+	AppStoreName     string                  `yaml:"app_store_name,omitempty"`
+	SKU              string                  `yaml:"sku,omitempty"`
+	PrimaryLocale    string                  `yaml:"primary_locale,omitempty"`
+	Versions         []VersionConfig         `yaml:"versions,omitempty"`
+	BetaGroups       []GroupConfig           `yaml:"beta_groups,omitempty"`
+	Testers          []TesterConfig          `yaml:"testers,omitempty"`
+	Metadata         map[string]ScalarString `yaml:"metadata,omitempty"`
+	Categories       *CategoriesConfig       `yaml:"categories,omitempty"`
+	AgeRating        map[string]any          `yaml:"age_rating,omitempty"`
+	ExportCompliance *ExportComplianceConfig `yaml:"export_compliance,omitempty"`
 }
 
 type VersionConfig struct {
-	Version     ScalarString            `yaml:"version"`
-	Platform    string                  `yaml:"platform,omitempty"`
-	Locale      string                  `yaml:"locale,omitempty"`
-	ReleaseType string                  `yaml:"release_type,omitempty"`
-	AttachBuild *AttachBuildConfig      `yaml:"attach_build,omitempty"`
-	Metadata    map[string]ScalarString `yaml:"metadata,omitempty"`
+	Version             ScalarString                  `yaml:"version"`
+	Platform            string                        `yaml:"platform,omitempty"`
+	Locale              string                        `yaml:"locale,omitempty"`
+	ReleaseType         string                        `yaml:"release_type,omitempty"`
+	EarliestReleaseDate string                        `yaml:"earliest_release_date,omitempty"`
+	AttachBuild         *AttachBuildConfig            `yaml:"attach_build,omitempty"`
+	Metadata            map[string]ScalarString       `yaml:"metadata,omitempty"`
+	Screenshots         map[string][]ScreenshotConfig `yaml:"screenshots,omitempty"`
+	ReviewDetails       *ReviewDetailsConfig          `yaml:"review_details,omitempty"`
 }
 
 type AttachBuildConfig struct {
@@ -153,6 +161,7 @@ func LoadConfigWithOptions(path string, options LoadOptions) (*Config, error) {
 		}
 		config.Apps[key] = normalized
 	}
+	config.BaseDir = filepath.Dir(path)
 	config.cleanup = state.cleanup
 	config.mask = state.masks
 	return &config, nil
@@ -313,6 +322,9 @@ func normalizeApp(key string, app AppConfig) (AppConfig, error) {
 			}
 			seenGroups[name] = true
 		}
+	}
+	if err := normalizeAppExtras(&app, where); err != nil {
+		return app, err
 	}
 	return app, nil
 }

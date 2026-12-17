@@ -1,9 +1,11 @@
 # App Store metadata
 
-`metadata` maps on an app or a version are reported as manual steps: `asc` reads
-current values where the App Store Connect API exposes them, but does not mutate
-store metadata or localisations. Each step gives the current value, desired value,
-App Store Connect path and a link.
+`metadata` maps on an app or a version are managed through the App Store Connect
+API where Apple exposes the field. Recognised fields are diffed, planned and
+applied (creating a missing localization if needed); unknown keys remain manual
+steps with the current value, desired value, App Store Connect path and a link.
+App-level keys listed under a version's `metadata` are reported as manual steps
+pointing at App Information; move them to `apps.<key>.metadata` to automate them.
 
 ## Version metadata fields
 
@@ -29,12 +31,16 @@ the app's `primary_locale`:
 | --- | --- |
 | `subtitle` | **Subtitle** |
 | `privacy_policy_url` | **Privacy Policy URL** |
+| `privacy_choices_url` | **Privacy Choices URL** |
+| `privacy_policy_text` | **Privacy Policy Text** |
 
 ## Unmapped fields
 
 Any other key under `metadata` is not silently ignored. `asc` prints it as a
 manual step with its desired value and tells you to set it manually in App Store
-Connect. Use the App Store Connect web UI for fields not listed here.
+Connect. Use the App Store Connect web UI for fields not listed here. See
+`asc help api-fields` for categories, age rating, review details, export
+compliance, screenshots and manual-only areas.
 
 ## Reviewing before editing
 
