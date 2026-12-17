@@ -25,11 +25,13 @@ Usage:
   asc plan   [--config PATH] [--app SELECTOR]...
   asc export [--config PATH] [--app SELECTOR]... [--output PATH]
   asc apply  [--config PATH] [--app SELECTOR]...
+  asc help [topic]   read the embedded App Store Connect manual
 
 Commands:
   status, plan  read-only plan/diff (automated changes + manual steps)
   export        print current state in the same YAML config format
   apply         apply automated changes explicitly, then verify
+  help          list manual topics or read one (e.g. asc help metadata)
 
 Options:
   --config PATH  config file (default: ASC_CONFIG or app-store-connect.yaml)
@@ -58,7 +60,10 @@ func run(args []string) int {
 		return 2
 	}
 	command := args[0]
-	if command == "-h" || command == "--help" || command == "help" {
+	if command == "help" {
+		return runHelp(args[1:])
+	}
+	if command == "-h" || command == "--help" {
 		usage()
 		return 0
 	}

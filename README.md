@@ -32,7 +32,7 @@ SHA256SUMS
 Every release asset is covered by GitHub build provenance:
 
 ```sh
-gh attestation verify asc_0.1.0_darwin_arm64.tar.gz \
+gh attestation verify asc_0.2.0_darwin_arm64.tar.gz \
   --repo antimatter-studios/app-store-connect \
   --signer-workflow antimatter-studios/app-store-connect/.github/workflows/release.yml
 ```
@@ -156,6 +156,11 @@ asc export --app trove,homelab-brain > snapshot.yaml
 # Explicit apply (idempotent; then verifies and prints remaining manual steps)
 asc apply --app trove
 asc apply
+
+# Built-in manual, embedded in the binary (no config or credentials needed)
+asc help
+asc help metadata
+asc help app-creation
 ```
 
 `status` is an alias for `plan`. `--config PATH` chooses the file (default
@@ -208,7 +213,37 @@ Example manual output:
            Desired: 2026 Antimatter Studios
            Where:   App Store Connect > Trove > 1.0 > App Store > Copyright
            Link:    https://appstoreconnect.apple.com/apps/<app-id>/distribution/ios/version/1.0
+           Help:    asc help metadata
 ```
+
+## Built-in help (embedded manual)
+
+`asc` embeds the Markdown manual pages in [`docs/manual/`](docs/manual) with
+`go:embed`. They work offline, need no config or credentials, and are the same
+topics referenced by `Help: asc help <topic>` lines in plan/status/apply manual
+steps:
+
+```sh
+asc help                  # list every embedded topic
+asc help app-creation     # creating the app record manually
+asc help versions         # App Store versions and release types
+asc help build-attachment # build attachment policy and manual fallback
+asc help beta-groups      # TestFlight groups and all-builds access
+asc help testers          # TestFlight testers and group membership
+asc help metadata         # App Store metadata fields, paths and URLs
+asc help config           # YAML shape, commands and credentials
+asc help troubleshooting  # missing credentials, builds, config errors
+```
+
+### Updating the manual
+
+1. Edit or add a Markdown file in `docs/manual/<topic>.md`. The filename is
+   the topic name; the first `# Heading` is the title shown by `asc help`.
+2. If a new manual instruction topic is added in `plan.go`, use an existing
+   topic name in `AddManual(..., "<topic>")` (or add the new `.md` file).
+3. Run `go test ./...` — tests assert all embedded topics exist, are non-empty,
+   and that every manual instruction references an embedded topic.
+4. Rebuild/release; `go:embed` bakes the updated files into the binary.
 
 ## Development
 
@@ -220,7 +255,8 @@ go test ./...
 
 Tests use an in-memory mock App Store Connect client to cover YAML validation,
 multi-app selection, read-only planning, apply idempotency, build selection,
-export round-tripping, blocked states and manual-instruction output. The release
+export round-tripping, blocked states, manual-instruction output and embedded
+help topic/reference consistency. The release
 workflow runs the same checks before publishing binaries, `SHA256SUMS`, provenance
 attestations and the GitHub Release.
 

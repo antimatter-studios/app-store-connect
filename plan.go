@@ -39,11 +39,12 @@ type Entry struct {
 }
 
 type ManualStep struct {
-	Resource string
-	Current  string
-	Desired  string
-	Where    string
-	Link     string
+	Resource  string
+	Current   string
+	Desired   string
+	Where     string
+	Link      string
+	HelpTopic string
 }
 
 type PlanContext struct {
@@ -81,12 +82,13 @@ func (p *Plan) Blocked() bool {
 	return false
 }
 
-func (p *Plan) AddManual(resource, current, desired, where, link string) {
+func (p *Plan) AddManual(resource, current, desired, where, link, topic string) {
 	if current == "" {
 		current = "(empty)"
 	}
 	p.Manual = append(p.Manual, ManualStep{
 		Resource: resource, Current: current, Desired: desired, Where: where, Link: link,
+		HelpTopic: topic,
 	})
 }
 
@@ -477,7 +479,7 @@ func metadataManualSteps(plan *Plan, app AppConfig, appID, versionID, version, l
 			location = fmt.Sprintf("App Store Connect > %s > %s > metadata.%s (set manually; no API mapping)", app.AppStoreName, title, key)
 		}
 		resource := fmt.Sprintf("version %s > metadata.%s", title, key)
-		plan.AddManual(resource, currentValue, desired, location, currentLink)
+		plan.AddManual(resource, currentValue, desired, location, currentLink, "metadata")
 	}
 }
 
@@ -510,6 +512,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 				app.AppStoreName, app.PrimaryLocale, app.BundleID, sku),
 			"App Store Connect > Apps > + > New App",
 			"https://appstoreconnect.apple.com/apps",
+			"app-creation",
 		)
 		return plan
 	}
@@ -526,6 +529,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 			"app > app_store_name", actualName, app.AppStoreName,
 			fmt.Sprintf("App Store Connect > %s > App Information > Name", app.AppStoreName),
 			fmt.Sprintf("https://appstoreconnect.apple.com/apps/%s/appinfo", appID),
+			"app-creation",
 		)
 	} else {
 		plan.Entries = append(plan.Entries, Entry{Status: "ok", Text: fmt.Sprintf("app %s (%s) exists", app.AppStoreName, app.BundleID)})
@@ -551,7 +555,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 				location = fmt.Sprintf("App Store Connect > %s > App Information > %s > %s", app.AppStoreName, app.PrimaryLocale, label)
 			}
 			plan.AddManual("app > metadata."+field, current, desired, location,
-				fmt.Sprintf("https://appstoreconnect.apple.com/apps/%s/appinfo", appID))
+				fmt.Sprintf("https://appstoreconnect.apple.com/apps/%s/appinfo", appID), "metadata")
 		}
 	}
 
@@ -644,7 +648,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 					}
 					link := fmt.Sprintf("https://appstoreconnect.apple.com/apps/%s/distribution/ios/version/%s", appID, versionString)
 					plan.AddManual("version "+versionString+" > build", currentLabel, buildLabel(*desiredBuild),
-						fmt.Sprintf("App Store Connect > %s > Distribution > %s > Build", app.AppStoreName, versionString), link)
+						fmt.Sprintf("App Store Connect > %s > Distribution > %s > Build", app.AppStoreName, versionString), link, "build-attachment")
 				} else {
 					description := fmt.Sprintf("attach build %s to %s", buildLabel(*desiredBuild), title)
 					if current != nil {
@@ -760,7 +764,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 				Text:   fmt.Sprintf("beta group %s is %s, config expects %s (cannot change group type via API)", name, label, desiredType),
 			})
 			plan.AddManual("beta group "+name+" > type", label, desiredType,
-				fmt.Sprintf("App Store Connect > %s > TestFlight > %s Groups > %s > Group Type", app.AppStoreName, strings.Title(label), name), groupLink)
+				fmt.Sprintf("App Store Connect > %s > TestFlight > %s Groups > %s > Group Type", app.AppStoreName, strings.Title(label), name), groupLink, "beta-groups")
 		}
 		if actualAll != boolValue(desired.HasAccessToAllBuilds) {
 			wanted := boolValue(desired.HasAccessToAllBuilds)
@@ -781,7 +785,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 			plan.Entries = append(plan.Entries, Entry{Status: "plan", Text: desc, Action: action})
 			plan.AddManual("beta group "+name+" > has_access_to_all_builds",
 				fmt.Sprintf("%v", actualAll), fmt.Sprintf("%v", wanted),
-				fmt.Sprintf("App Store Connect > %s > TestFlight > Groups > %s > Access to Builds (if API update is rejected)", app.AppStoreName, name), groupLink)
+				fmt.Sprintf("App Store Connect > %s > TestFlight > Groups > %s > Access to Builds (if API update is rejected)", app.AppStoreName, name), groupLink, "beta-groups")
 		}
 	}
 
@@ -1018,6 +1022,9 @@ func formatPlan(plan *Plan) string {
 			lines = append(lines, fmt.Sprintf("           Where:   %s", step.Where))
 			if step.Link != "" {
 				lines = append(lines, fmt.Sprintf("           Link:    %s", step.Link))
+			}
+			if step.HelpTopic != "" {
+				lines = append(lines, fmt.Sprintf("           Help:    asc help %s", step.HelpTopic))
 			}
 		}
 	} else {

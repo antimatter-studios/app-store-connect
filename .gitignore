@@ -1,5 +1,6 @@
 # Local binaries and build output
 /asc
+/app-store-connect
 /dist/
 *.exe
 

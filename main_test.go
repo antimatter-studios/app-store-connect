@@ -316,6 +316,22 @@ func (f *fakeClient) count(method string) int {
 	return count
 }
 
+func assertManualHelpTopics(t *testing.T, plan *Plan) {
+	t.Helper()
+	names := map[string]bool{}
+	for _, name := range HelpTopicNames() {
+		names[name] = true
+	}
+	for _, step := range plan.Manual {
+		if step.HelpTopic == "" {
+			t.Fatalf("manual step %q has no help topic", step.Resource)
+		}
+		if !names[step.HelpTopic] {
+			t.Fatalf("manual step %q references missing help topic %q", step.Resource, step.HelpTopic)
+		}
+	}
+}
+
 func writeTempConfig(t *testing.T, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "app-store-connect.yaml")
@@ -574,6 +590,9 @@ func TestManualStepsAndFormatting(t *testing.T) {
 		if step.Current != current || step.Desired != desired || !strings.Contains(step.Where, whereSubstr) || step.Link == "" {
 			t.Fatalf("bad manual step %q: %#v", resource, step)
 		}
+		if step.HelpTopic != "metadata" {
+			t.Fatalf("bad manual step help topic %q: %#v", step.HelpTopic, step)
+		}
 	}
 	assertManual("version 1.0 > metadata.copyright", "(empty)", "2026 Antimatter Studios", "App Store > Copyright")
 	assertManual("version 1.0 > metadata.description", "Old description", "A vault manager", "App Store > en-US > Description")
@@ -581,7 +600,8 @@ func TestManualStepsAndFormatting(t *testing.T) {
 	assertManual("version 1.0 > metadata.custom_note", "(empty)", "keep me manual", "metadata.custom_note")
 	assertManual("app > metadata.subtitle", "Old subtitle", "Passwords and secrets", "App Information")
 	formatted := formatPlan(plan)
-	for _, expected := range []string{"Automated:", "Manual:", "Current:", "Desired:", "Where:", "Link:", "https://appstoreconnect.apple.com/apps/app-1/"} {
+	assertManualHelpTopics(t, plan)
+	for _, expected := range []string{"Automated:", "Manual:", "Current:", "Desired:", "Where:", "Link:", "Help:", "asc help metadata", "https://appstoreconnect.apple.com/apps/app-1/"} {
 		if !strings.Contains(formatted, expected) {
 			t.Fatalf("plan output missing %q:\n%s", expected, formatted)
 		}
@@ -616,6 +636,12 @@ func TestMissingAppManualCreationAndBlockedApply(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing app creation manual step: %#v", plan.Manual)
+	}
+	assertManualHelpTopics(t, plan)
+	for _, step := range plan.Manual {
+		if step.Resource == "app trove" && step.HelpTopic != "app-creation" {
+			t.Fatalf("expected app-creation help topic: %#v", step)
+		}
 	}
 	if err := applyPlan(plan, fake); err == nil {
 		t.Fatal("apply must refuse blocked plans")
@@ -676,6 +702,12 @@ func TestBuildSelectionBlockedStatesAndManualFallback(t *testing.T) {
 	if !found {
 		t.Fatalf("expected manual build attach instruction: %#v", nonEditable.Manual)
 	}
+	assertManualHelpTopics(t, nonEditable)
+	for _, step := range nonEditable.Manual {
+		if step.Resource == "version 1.0 > build" && step.HelpTopic != "build-attachment" {
+			t.Fatalf("expected build-attachment help topic: %#v", step)
+		}
+	}
 }
 
 func TestStatusPlanApplyCommandRoutingWithTroveUnavailable(t *testing.T) {
@@ -697,5 +729,83 @@ func TestExampleConfigParses(t *testing.T) {
 	keys, err := SelectApps(config, []string{"trove", "homelab-brain"})
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("select example apps: %v %v", keys, err)
+	}
+}
+
+func TestEmbeddedHelpTopicsAndCLI(t *testing.T) {
+	expected := []string{
+		"app-creation", "beta-groups", "build-attachment", "config",
+		"metadata", "testers", "troubleshooting", "versions",
+	}
+	names := HelpTopicNames()
+	if len(names) != len(expected) {
+		t.Fatalf("unexpected help topics: %v", names)
+	}
+	for i, name := range expected {
+		if names[i] != name {
+			t.Fatalf("help topics differ: got %v want %v", names, expected)
+		}
+		title, body, err := helpTopic(name)
+		if err != nil || title == "" || len(body) < 100 || !strings.HasPrefix(body, "# ") {
+			t.Fatalf("bad embedded topic %q: title=%q len=%d err=%v", name, title, len(body), err)
+		}
+		text, ok := HelpTopicText(name)
+		if !ok || text != body {
+			t.Fatalf("HelpTopicText(%q) failed", name)
+		}
+	}
+	index := HelpIndex()
+	for _, name := range expected {
+		if !strings.Contains(index, name) {
+			t.Fatalf("help index missing topic %q:\n%s", name, index)
+		}
+	}
+	for _, bad := range []string{"missing", "../README", "docs/manual/config", "."} {
+		if _, ok := HelpTopicText(bad); ok {
+			t.Fatalf("unexpected help topic accepted: %q", bad)
+		}
+	}
+	// `asc help` must work without config or credentials.
+	t.Setenv("ASC_KEY_ID", "")
+	t.Setenv("ASC_SECRET_FOR_TEST", "never-print-this")
+	if code := run([]string{"help", "metadata"}); code != 0 {
+		t.Fatalf("asc help metadata exited %d", code)
+	}
+	if code := run([]string{"help", "no-such-topic"}); code == 0 {
+		t.Fatal("unknown help topic should fail")
+	}
+}
+
+func TestManualReferencesMatchHelpTopics(t *testing.T) {
+	// Group mismatch and access mismatch both emit manual beta-group steps.
+	path := writeTempConfig(t, `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    beta_groups:
+      - name: Me
+        is_internal: false
+        has_access_to_all_builds: true
+`)
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeClient()
+	fake.addApp("app-1", "X", "com.example.x", "")
+	fake.groups = append(fake.groups, map[string]any{
+		"id": "group-1", "type": "betaGroups",
+		"attributes": map[string]any{"name": "Me", "isInternalGroup": true, "hasAccessToAllBuilds": false},
+	})
+	plan := buildPlan(config, "x", fake)
+	assertManualHelpTopics(t, plan)
+	topics := map[string]bool{}
+	for _, step := range plan.Manual {
+		topics[step.HelpTopic] = true
+	}
+	for _, want := range []string{"beta-groups"} {
+		if !topics[want] {
+			t.Fatalf("expected manual help topic %q in %#v", want, plan.Manual)
+		}
 	}
 }
