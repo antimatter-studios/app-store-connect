@@ -9,8 +9,10 @@ the `apps:` mapping, keyed by short names such as `trove` and `homelab-brain`.
 - `apps.<key>.name` — display label in plans/logs.
 - `apps.<key>.bundle_id` — required App Store Connect bundle identifier.
 - `app_store_name`, `sku`, `primary_locale` (`en-US` default).
+- `categories`, `age_rating`, `export_compliance`, `metadata` (app-level).
 - `versions[]` — `version` (quote strings like `"1.0"`), `platform` (`IOS`),
-  `locale`, `release_type` (`MANUAL`), `attach_build`, `metadata`.
+  `locale`, `release_type` (`MANUAL`), `earliest_release_date`,
+  `attach_build`, `metadata`, `screenshots`, `review_details`.
 - `beta_groups[]` — `name`, `is_internal`, `has_access_to_all_builds`.
 - `testers[]` — `email`, `first_name`, `last_name`, `beta_groups`.
 

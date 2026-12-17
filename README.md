@@ -170,10 +170,19 @@ Quote versions such as `"1.0"`; unquoted floats are rejected by validation.
 
 - `apps.<key>`: `name` (display label), `bundle_id` (required). Optional
   `app_store_name` (defaults to `name`), `sku`, `primary_locale` (default
-  `en-US`), `metadata`, `versions`, `beta_groups`, `testers`.
+  `en-US`), `metadata`, `categories`, `age_rating`, `export_compliance`,
+  `versions`, `beta_groups`, `testers`.
 - `versions[].version`: required quoted string. `platform` defaults to `IOS`;
   `locale` defaults to the app's `primary_locale`; `release_type` defaults to
   `MANUAL` (so App Store Connect never auto-releases after review).
+  Optional `earliest_release_date`, `metadata`, `screenshots`, `review_details`.
+- `categories`: primary/secondary App Store category IDs (e.g. `UTILITIES`).
+- `age_rating`: App Store age-rating questionnaire fields (snake_case keys).
+- `export_compliance`: encryption declaration for apps without one; existing
+  declarations have no API update and are reported as manual steps.
+- `versions[].screenshots`: map of `screenshotDisplayType` to local image paths
+  (relative to the config file); uploads, checksums and processing are synced.
+- `versions[].review_details`: App Review contact/demo fields.
 - `versions[].attach_build`:
   - `strategy: latest_processed` (default) picks the highest-numbered `VALID`
     processed build, optionally filtered by `marketing_version`.
@@ -184,12 +193,15 @@ Quote versions such as `"1.0"`; unquoted floats are rejected by validation.
   `has_access_to_all_builds` (default `true`).
 - `testers[]`: `email` (required), optional `first_name`, `last_name`, and
   `beta_groups` (must reference declared beta groups).
-- `metadata` maps (app or version): scalar desired values. Recognised fields read
-  current values from App Store Connect and are **always reported as manual
-  instructions**: `copyright`, `description`, `keywords`, `marketing_url`,
-  `promotional_text`, `support_url`, `whats_new`, `subtitle`,
-  `privacy_policy_url`. Any other key is still reported as manual with its
-  desired value and where to set it; it is never silently dropped.
+- `metadata` maps (app or version): scalar desired values. Recognised fields are
+  diffed, planned and applied through the App Store Connect API (creating a
+  missing localisation when needed): version `copyright`, `description`,
+  `keywords`, `marketing_url`, `promotional_text`, `support_url`, `whats_new`;
+  app `subtitle`, `privacy_policy_url`, `privacy_choices_url`,
+  `privacy_policy_text`. Any other key is never silently dropped: it is reported
+  as a manual step with current/desired values and where to set it. App-level
+  keys placed under a version's `metadata` are reported as manual steps pointing
+  at App Information.
 
 ## Commands
 
@@ -251,7 +263,10 @@ manual-only operations:
 
 - creating the app record itself;
 - renaming the app or changing internal/external beta group type;
-- App Store metadata and localisations;
+- manual-only metadata/localisation states (for example `whats_new` rejected by
+  Apple), existing export compliance declarations, and web-UI-only areas such as
+  App Privacy, agreements/tax/banking, pricing, in-app purchases and review
+  submission;
 - attaching a build to a version that is no longer editable;
 - any config field without an API mapping.
 
@@ -282,6 +297,8 @@ asc help build-attachment # build attachment policy and manual fallback
 asc help beta-groups      # TestFlight groups and all-builds access
 asc help testers          # TestFlight testers and group membership
 asc help metadata         # App Store metadata fields, paths and URLs
+asc help api-fields       # categories, age rating, review, export compliance, manual-only items
+asc help screenshots      # screenshot display types, uploads, checksums and fallback
 asc help config           # YAML shape, commands and credentials
 asc help troubleshooting  # missing credentials, builds, config errors
 ```

@@ -105,6 +105,35 @@ func (c *APIClient) token() (string, error) {
 	return signingInput + "." + enc.EncodeToString(sig), nil
 }
 
+// Upload sends raw bytes to a pre-signed upload URL returned in uploadOperations.
+func (c *APIClient) Upload(method, uploadURL string, headers map[string]string, body []byte) error {
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 120 * time.Second}
+	}
+	req, err := http.NewRequest(method, uploadURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("upload: network error")
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := strings.TrimSpace(string(raw))
+		if len(detail) > 400 {
+			detail = detail[:400]
+		}
+		return &APIError{Status: resp.StatusCode, Message: detail}
+	}
+	return nil
+}
+
 func (c *APIClient) Do(method, path string, body any) (map[string]any, error) {
 	url := path
 	if !strings.HasPrefix(path, "http") {

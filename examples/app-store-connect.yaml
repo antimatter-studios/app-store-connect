@@ -16,6 +16,13 @@ apps:
     primary_locale: en-US
     metadata:
       subtitle: Passwords and secrets
+      privacy_policy_url: "https://github.com/antimatter-studios/trove"
+    categories:
+      primary: UTILITIES
+    age_rating:
+      advertising: false
+      unrestricted_web_access: false
+      alcohol_tobacco_or_drug_use_or_references: NONE
     versions:
       - version: "1.0"
         platform: IOS
@@ -29,8 +36,16 @@ apps:
           description: "A database manager for KeePass files."
           keywords: "password,keepass,kdbx,vault"
           support_url: "https://github.com/antimatter-studios/trove"
-          privacy_policy_url: "https://github.com/antimatter-studios/trove"
           custom_note: "Any unmapped field is reported as a manual instruction."
+        screenshots:
+          APP_IPHONE_67:
+            - screenshots/iphone-67-01.png
+        review_details:
+          contact_first_name: Christopher
+          contact_email: ${TROVE_REVIEW_EMAIL:-chris.alex.thomas@gmail.com}
+          contact_phone: ${TROVE_REVIEW_PHONE:?set TROVE_REVIEW_PHONE with +country code}
+          demo_account_required: false
+          notes: "No login needed; open a .kdbx file."
     beta_groups:
       - name: Me
         is_internal: true

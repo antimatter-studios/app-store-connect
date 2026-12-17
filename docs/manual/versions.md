@@ -11,6 +11,11 @@ for example `version: "1.0"` on platform `IOS`.
   released automatically. Other accepted values are `AFTER_APPROVAL` and
   `SCHEDULED` (the latter may need an earliest release date in App Store
   Connect).
+- Existing versions have `release_type`, `earliest_release_date` and
+  `metadata.copyright` updated when they differ.
+- Metadata localizations (`description`, `keywords`, `marketing_url`,
+  `promotional_text`, `support_url`, `whats_new`) are created or updated via
+  the API for the version's `locale`; see `asc help metadata`.
 - `asc` never deletes a version and never submits a version for review.
 
 ## Version states
