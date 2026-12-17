@@ -1,0 +1,234 @@
+# app-store-connect (`asc`)
+
+Declarative, reviewable App Store Connect configuration for one or many apps.
+
+`asc` reads a non-secret `app-store-connect.yaml` tree (apps, versions, build
+attachment policy, TestFlight beta groups, testers and metadata), compares it to
+the live App Store Connect API, and prints either a read-only plan/diff or the
+current state exported in the same YAML format. Applying changes is always
+explicit (`--apply`). Secrets come from the environment and are never printed or
+committed.
+
+## Install / build
+
+```sh
+go build -trimpath -o asc .
+./asc --help
+```
+
+Released binaries are cross-built for macOS, Linux and Windows on amd64/arm64 and
+published on GitHub Releases as stable, predictable assets:
+
+```
+asc_<version>_darwin_amd64.tar.gz
+asc_<version>_darwin_arm64.tar.gz
+asc_<version>_linux_amd64.tar.gz
+asc_<version>_linux_arm64.tar.gz
+asc_<version>_windows_amd64.zip
+asc_<version>_windows_arm64.zip
+SHA256SUMS
+```
+
+Every release asset is covered by GitHub build provenance:
+
+```sh
+gh attestation verify asc_0.1.0_darwin_arm64.tar.gz \
+  --repo antimatter-studios/app-store-connect \
+  --signer-workflow antimatter-studios/app-store-connect/.github/workflows/release.yml
+```
+
+Homebrew formula updates are intentionally not automated by this repo's pipeline;
+they are done manually/agentically later from stable asset URLs and `SHA256SUMS`.
+
+## Credentials (never committed)
+
+The tool reads the same environment variable names as Trove's iOS scripts:
+
+| Variable | Meaning |
+| --- | --- |
+| `ASC_KEY_ID` | App Store Connect API key ID |
+| `ASC_ISSUER_ID` | App Store Connect issuer ID |
+| `ASC_KEY_FILE` | Path to the `.p8` private key file |
+
+For a Trove-managed homelab setup, keep the key in the Trove database (for
+example the `Apple/AppStoreConnectAPI` entry with key ID/issuer ID in custom
+fields) and export it to a private `0600` file/variables before running `asc`.
+Never echo the key, key ID or issuer ID into logs or commit them. The tool only
+reports which variable is missing and never prints its value.
+
+Any string value in the YAML can reference `${VAR}` or `${VAR:-default}` so a
+tester email or app-specific value can live outside git if preferred.
+
+## Multi-app YAML format
+
+A shared ops repo or an individual app repo can hold one file; every app gets its
+own tree under `apps:` keyed by a short name:
+
+```yaml
+apps:
+  trove:
+    name: Trove Password Manager
+    bundle_id: com.antimatterstudios.trove
+    app_store_name: Trove
+    sku: trove-password-manager
+    primary_locale: en-US
+    metadata:
+      subtitle: Passwords and secrets
+    versions:
+      - version: "1.0"
+        platform: IOS
+        release_type: MANUAL
+        attach_build:
+          strategy: build_number
+          marketing_version: "0.30.0"
+          build_number: "4"
+        metadata:
+          copyright: "2026 Antimatter Studios"
+          description: "A database manager for KeePass files."
+          support_url: "https://github.com/antimatter-studios/trove"
+    beta_groups:
+      - name: Me
+        is_internal: true
+        has_access_to_all_builds: true
+    testers:
+      - email: ${TROVE_ASC_TESTER_EMAIL:-chris.alex.thomas@gmail.com}
+        first_name: Christopher
+        last_name: Thomas
+        beta_groups: [Me]
+  homelab-brain:
+    name: Homelab Brain
+    bundle_id: com.antimatterstudios.homelabbrain
+    versions:
+      - version: "2.1.0"
+        attach_build:
+          strategy: latest_processed
+          marketing_version: "2.1.0"
+    beta_groups:
+      - name: Beta
+        is_internal: true
+        has_access_to_all_builds: true
+    testers:
+      - email: ${HOMELAB_BRAIN_TESTER_EMAIL:-homelab@example.com}
+        beta_groups: [Beta]
+```
+
+A fuller example lives in [`examples/app-store-connect.yaml`](examples/app-store-connect.yaml).
+Quote versions such as `"1.0"`; unquoted floats are rejected by validation.
+
+### Fields and defaults
+
+- `apps.<key>`: `name` (display label), `bundle_id` (required). Optional
+  `app_store_name` (defaults to `name`), `sku`, `primary_locale` (default
+  `en-US`), `metadata`, `versions`, `beta_groups`, `testers`.
+- `versions[].version`: required quoted string. `platform` defaults to `IOS`;
+  `locale` defaults to the app's `primary_locale`; `release_type` defaults to
+  `MANUAL` (so App Store Connect never auto-releases after review).
+- `versions[].attach_build`:
+  - `strategy: latest_processed` (default) picks the highest-numbered `VALID`
+    processed build, optionally filtered by `marketing_version`.
+  - `strategy: build_number` pins `build_number` (optionally with
+    `marketing_version`). Processing/failed/expired states are reported clearly;
+    a missing/not-yet-processed build blocks apply.
+- `beta_groups[]`: `name` (required), `is_internal` (default `true`),
+  `has_access_to_all_builds` (default `true`).
+- `testers[]`: `email` (required), optional `first_name`, `last_name`, and
+  `beta_groups` (must reference declared beta groups).
+- `metadata` maps (app or version): scalar desired values. Recognised fields read
+  current values from App Store Connect and are **always reported as manual
+  instructions**: `copyright`, `description`, `keywords`, `marketing_url`,
+  `promotional_text`, `support_url`, `whats_new`, `subtitle`,
+  `privacy_policy_url`. Any other key is still reported as manual with its
+  desired value and where to set it; it is never silently dropped.
+
+## Commands
+
+```sh
+# Read-only plan/diff for every app (or select one app by key/name/bundle ID)
+asc plan
+asc plan --app trove
+asc plan --app com.antimatterstudios.trove
+
+# Read-only snapshot in the same YAML format (review, diff, commit)
+asc export
+asc export --app trove --output app-store-connect.yaml
+asc export --app trove,homelab-brain > snapshot.yaml
+
+# Explicit apply (idempotent; then verifies and prints remaining manual steps)
+asc apply --app trove
+asc apply
+```
+
+`status` is an alias for `plan`. `--config PATH` chooses the file (default
+`ASC_CONFIG` or `app-store-connect.yaml` in the current directory). `--app` is
+repeatable and accepts comma-separated selectors; omitted means every configured
+app. `plan`/`status`/`export` are read-only and never call POST/PATCH/DELETE.
+
+### Review / change / reapply workflow
+
+1. `asc export --output app-store-connect.yaml` snapshots current live state.
+2. `git diff app-store-connect.yaml` reviews what differs.
+3. Edit the YAML for the desired state (bundle/version/group/tester/attachment
+   policy/metadata) and commit it.
+4. `asc plan` shows the exact automated diff and separate manual instructions.
+5. `asc apply` applies only the automated changes explicitly, respects the
+   safety rules below, then re-plans to verify convergence.
+6. Follow the printed manual steps for anything App Store Connect cannot automate.
+
+## Safety and manual instructions
+
+`--apply` is idempotent and re-runs safely. It:
+
+- never deletes the app, a version or testers;
+- never removes tester memberships from other groups;
+- never submits anything for review;
+- creates a missing version, beta group or tester;
+- refuses to act on a blocked plan (for example a missing app record, a missing
+  or not-yet-processed desired build, or a non-editable version that needs a
+  build attached);
+- reports app records that do not exist as manual creation instructions instead
+  of creating them.
+
+Output separates `Automated:` entries from `Manual:` steps. Manual steps include
+the current value (when readable), the exact desired value, the App Store Connect
+path (`App Store Connect > ... > section`) and a link where possible. Examples of
+manual-only operations:
+
+- creating the app record itself;
+- renaming the app or changing internal/external beta group type;
+- App Store metadata and localisations;
+- attaching a build to a version that is no longer editable;
+- any config field without an API mapping.
+
+Example manual output:
+
+```
+  Manual:
+    manual version 1.0 > metadata.copyright
+           Current: (empty)
+           Desired: 2026 Antimatter Studios
+           Where:   App Store Connect > Trove > 1.0 > App Store > Copyright
+           Link:    https://appstoreconnect.apple.com/apps/<app-id>/distribution/ios/version/1.0
+```
+
+## Development
+
+```sh
+gofmt -l .
+go vet ./...
+go test ./...
+```
+
+Tests use an in-memory mock App Store Connect client to cover YAML validation,
+multi-app selection, read-only planning, apply idempotency, build selection,
+export round-tripping, blocked states and manual-instruction output. The release
+workflow runs the same checks before publishing binaries, `SHA256SUMS`, provenance
+attestations and the GitHub Release.
+
+## Caveats
+
+- App metadata and version localisation fields are reported as manual steps rather
+  than mutated through the API.
+- `has_access_to_all_builds` is updated via the beta group PATCH API; if Apple
+  rejects that operation, the same plan also prints a manual fallback instruction.
+- Live App Store Connect access was not exercised automatically in CI because no
+  credentials are stored there; `asc plan` is the safe read-only live check.

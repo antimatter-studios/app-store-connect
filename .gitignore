@@ -1,0 +1,11 @@
+# Local binaries and build output
+/asc
+/dist/
+*.exe
+
+# Never commit App Store Connect API keys or local credentials.
+*.p8
+AuthKey_*.p8
+.env
+.env.*
+*.local.yaml

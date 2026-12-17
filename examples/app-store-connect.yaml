@@ -1,0 +1,62 @@
+# Example multi-app App Store Connect desired state.
+#
+# Review current state:  asc export
+# Plan changes:          asc plan
+# Apply changes:         asc apply
+#
+# Never put API keys or secrets in this file. Credentials come from
+# ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_FILE (or a Trove database lookup
+# exported to those variables). Any string can use ${VAR} or ${VAR:-default}.
+apps:
+  trove:
+    name: Trove Password Manager
+    bundle_id: com.antimatterstudios.trove
+    app_store_name: Trove
+    sku: trove-password-manager
+    primary_locale: en-US
+    metadata:
+      subtitle: Passwords and secrets
+    versions:
+      - version: "1.0"
+        platform: IOS
+        release_type: MANUAL
+        attach_build:
+          strategy: build_number
+          marketing_version: "0.30.0"
+          build_number: "4"
+        metadata:
+          copyright: "2026 Antimatter Studios"
+          description: "A database manager for KeePass files."
+          keywords: "password,keepass,kdbx,vault"
+          support_url: "https://github.com/antimatter-studios/trove"
+          privacy_policy_url: "https://github.com/antimatter-studios/trove"
+          custom_note: "Any unmapped field is reported as a manual instruction."
+    beta_groups:
+      - name: Me
+        is_internal: true
+        has_access_to_all_builds: true
+    testers:
+      # Replace with ${TROVE_ASC_TESTER_EMAIL} to keep the address out of git.
+      - email: chris.alex.thomas@gmail.com
+        first_name: Christopher
+        last_name: Thomas
+        beta_groups: [Me]
+  homelab-brain:
+    name: Homelab Brain
+    # Replace with the app's real bundle ID.
+    bundle_id: com.antimatterstudios.homelabbrain
+    app_store_name: Homelab Brain
+    versions:
+      - version: "2.1.0"
+        platform: IOS
+        release_type: MANUAL
+        attach_build:
+          strategy: latest_processed
+          marketing_version: "2.1.0"
+    beta_groups:
+      - name: Beta
+        is_internal: true
+        has_access_to_all_builds: true
+    testers:
+      - email: ${HOMELAB_BRAIN_TESTER_EMAIL:-homelab@example.com}
+        beta_groups: [Beta]
