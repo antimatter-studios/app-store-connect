@@ -2,10 +2,20 @@
 
 ## Missing credentials
 
-`asc` reports `ASC_KEY_ID is not set`, `ASC_ISSUER_ID is not set`,
-`ASC_KEY_FILE is not set`, or that `ASC_KEY_FILE` is not readable. It never
-prints credential values. Export the API key from Trove or your secret manager
-to a private file and export the three variables in your shell.
+`asc` uses YAML `credentials:` first, then Trove lookup when configured, then
+flat `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_FILE`. If all are absent it names
+the missing flat variables only—never their values. For Trove lookup set
+`TROVE_VAULT` (or `--trove-vault`), install `trove` on PATH and ensure the
+entry has `About.KeyID`, `About.IssuerID` and the p8 attachment. To force flat
+environment variables on a machine with Trove, pass `--no-trove`.
+
+## External value source errors
+
+`{env: KEY}` fails when KEY is unset or empty. `{trove: ...}` fails when no
+vault is configured (`--trove-vault`/`ASC_TROVE_VAULT`/`TROVE_VAULT`), `trove`
+is missing, the entry/field/attachment is missing, or `trove resolve`/`get file`
+fails. Error messages include only the reference path, never resolved values or
+Trove output. Sourced values are shown as `[redacted]` in plan output.
 
 ## App not found
 

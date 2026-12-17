@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.0 - 2026-12-17
+
+- Resolve App Store Connect credentials from Trove when configured/available
+  (`--trove-vault`, `ASC_TROVE_VAULT`, `TROVE_VAULT`, `.env.trove.yaml`),
+  then fall back to flat `ASC_KEY_ID`/`ASC_ISSUER_ID`/`ASC_KEY_FILE`.
+- Add `{env: KEY}` and `{trove: "path"}` / `{trove: {entry, field|attachment}}`
+  YAML value sources anywhere a config value is expected, including an optional
+  `credentials:` block, with in-process `trove resolve`/`get file`, private
+  0600 temp files, cleanup and redaction of sourced values in plan output.
+- Add `--wait-build NUMBER` / `--wait-timeout DURATION` to wait for a newly
+  uploaded build to become VALID before plan/apply/export.
+- Handle duplicate App Store Connect tester records without blocking apply (use
+  one deterministic record and report the duplicates, never deleting them).
+- Use app-scoped `/v1/apps/{id}/appStoreVersions` for version listing.
+- Tests cover fake `trove` commands, YAML sources, credential precedence,
+  fallback, cleanup, secret masking and build waiting.
+
 ## v0.2.0 - 2026-12-17
 
 - Add embedded offline manual (`docs/manual/*.md` via `go:embed`) with

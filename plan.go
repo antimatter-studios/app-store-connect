@@ -61,6 +61,7 @@ type Plan struct {
 	Entries  []Entry
 	Manual   []ManualStep
 	Context  *PlanContext
+	mask     []string
 }
 
 func (p *Plan) Changes() int {
@@ -164,12 +165,13 @@ func listApps(c Client, bundleID string) ([]map[string]any, error) {
 
 func listVersions(c Client, appID, version, platform string) ([]map[string]any, error) {
 	params := url.Values{}
-	params.Set("filter[app]", appID)
 	params.Set("filter[platform]", platform)
 	params.Set("filter[versionString]", version)
 	params.Set("fields[appStoreVersions]", "versionString,platform,appStoreState,appVersionState,releaseType,copyright")
 	params.Set("limit", "10")
-	resp, err := c.Do("GET", query("v1/appStoreVersions", params), nil)
+	// App-scoped collection: /v1/appStoreVersions collection listing is
+	// forbidden for App Manager keys, but the app's own collection works.
+	resp, err := c.Do("GET", query(fmt.Sprintf("v1/apps/%s/appStoreVersions", appID), params), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -232,8 +234,6 @@ func listBuilds(c Client, appID, marketingVersion string) ([]Build, error) {
 func getAttachedBuild(c Client, versionID string) (*Build, error) {
 	params := url.Values{}
 	params.Set("fields[builds]", "version,processingState,uploadedDate,expired")
-	params.Set("include", "preReleaseVersion")
-	params.Set("fields[preReleaseVersions]", "version,platform")
 	resp, err := c.Do("GET", query(fmt.Sprintf("v1/appStoreVersions/%s/build", versionID), params), nil)
 	if err != nil {
 		if isNotFound(err) {
@@ -488,6 +488,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 	plan := &Plan{
 		AppKey: key, AppName: app.Name, BundleID: app.BundleID,
 		Context: &PlanContext{Versions: map[string]string{}, Groups: map[string]string{}, Testers: map[string]string{}},
+		mask:    append([]string(nil), config.mask...),
 	}
 	ctx := plan.Context
 	apps, err := listApps(c, app.BundleID)
@@ -812,8 +813,12 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 			continue
 		}
 		if len(matches) > 1 {
-			plan.Entries = append(plan.Entries, Entry{Status: "error", Text: fmt.Sprintf("more than one tester has email %s", desired.Email)})
-			continue
+			sort.SliceStable(matches, func(i, j int) bool { return idOf(matches[i]) < idOf(matches[j]) })
+			plan.Entries = append(plan.Entries, Entry{
+				Status: "ok",
+				Text: fmt.Sprintf("tester %s has %d duplicate App Store Connect records; using %s (duplicates are not deleted)",
+					desired.Email, len(matches), idOf(matches[0])),
+			})
 		}
 		if len(matches) == 0 {
 			groups := append([]string(nil), desired.BetaGroups...)
@@ -983,6 +988,20 @@ func readAppInfoMetadata(c Client, appID, locale string) MetadataCurrent {
 	return current
 }
 
+func maskText(text string, values []string) string {
+	if len(values) == 0 {
+		return text
+	}
+	ordered := append([]string(nil), values...)
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	for _, value := range ordered {
+		if value != "" {
+			text = strings.ReplaceAll(text, value, "[redacted]")
+		}
+	}
+	return text
+}
+
 func applyPlan(plan *Plan, c Client) error {
 	if plan.Blocked() {
 		return fmt.Errorf("plan has errors; refusing to apply anything")
@@ -1038,5 +1057,5 @@ func formatPlan(plan *Plan) string {
 	} else {
 		lines = append(lines, "No automated changes: App Store Connect matches the config.")
 	}
-	return strings.Join(lines, "\n")
+	return maskText(strings.Join(lines, "\n"), plan.mask)
 }

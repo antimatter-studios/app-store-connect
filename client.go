@@ -47,28 +47,18 @@ type APIClient struct {
 	Sleep    func(time.Duration)
 }
 
-// NewClientFromEnv builds the client from ASC_KEY_ID, ASC_ISSUER_ID and
-// ASC_KEY_FILE (same names as Trove's testflight.py). Values are never printed.
-// Credentials can be exported from a Trove database to a private temp file.
-func NewClientFromEnv() (*APIClient, error) {
-	keyID := os.Getenv("ASC_KEY_ID")
-	issuerID := os.Getenv("ASC_ISSUER_ID")
-	keyFile := os.Getenv("ASC_KEY_FILE")
-	if keyID == "" {
-		return nil, fmt.Errorf("ASC_KEY_ID is not set")
+// NewClient builds the client from resolved credentials. Values are never
+// printed. Credentials may come from Trove or the flat ASC_* environment.
+func NewClient(credentials *Credentials) (*APIClient, error) {
+	if credentials == nil || credentials.KeyID == "" || credentials.IssuerID == "" || credentials.KeyFile == "" {
+		return nil, fmt.Errorf("App Store Connect credentials are incomplete")
 	}
-	if issuerID == "" {
-		return nil, fmt.Errorf("ASC_ISSUER_ID is not set")
-	}
-	if keyFile == "" {
-		return nil, fmt.Errorf("ASC_KEY_FILE is not set")
-	}
-	info, err := os.Stat(keyFile)
+	info, err := os.Stat(credentials.KeyFile)
 	if err != nil || info.IsDir() {
-		return nil, fmt.Errorf("ASC_KEY_FILE does not point to a readable file")
+		return nil, fmt.Errorf("App Store Connect key file is not readable")
 	}
 	return &APIClient{
-		KeyID: keyID, IssuerID: issuerID, KeyFile: keyFile,
+		KeyID: credentials.KeyID, IssuerID: credentials.IssuerID, KeyFile: credentials.KeyFile,
 		HTTP:  &http.Client{Timeout: 60 * time.Second},
 		Sleep: time.Sleep,
 	}, nil

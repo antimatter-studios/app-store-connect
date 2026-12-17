@@ -31,7 +31,31 @@ func (s *ScalarString) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
-	Apps map[string]AppConfig `yaml:"apps"`
+	Apps        map[string]AppConfig `yaml:"apps"`
+	Credentials *CredentialsConfig   `yaml:"credentials,omitempty"`
+	cleanup     func()
+	mask        []string
+}
+
+type CredentialsConfig struct {
+	KeyID      string `yaml:"key_id,omitempty"`
+	IssuerID   string `yaml:"issuer_id,omitempty"`
+	KeyFile    string `yaml:"key_file,omitempty"`
+	PrivateKey string `yaml:"private_key,omitempty"`
+}
+
+func (c *Config) Cleanup() {
+	if c != nil && c.cleanup != nil {
+		c.cleanup()
+		c.cleanup = nil
+	}
+}
+
+func (c *Config) MaskValues() []string {
+	if c == nil {
+		return nil
+	}
+	return c.mask
 }
 
 type AppConfig struct {
@@ -79,9 +103,15 @@ var (
 	versionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}$`)
 )
 
-// LoadConfig reads YAML, expands ${VAR} / ${VAR:-default} references, validates
-// the tree and fills defaults. Secrets are never accepted in the file.
+// LoadConfig reads YAML using default Trove detection.
 func LoadConfig(path string) (*Config, error) {
+	return LoadConfigWithOptions(path, LoadOptions{})
+}
+
+// LoadConfigWithOptions reads YAML, resolves external value sources
+// ({env: KEY} and {trove: ...}), expands ${VAR} / ${VAR:-default}, validates
+// the tree and fills defaults. Resolved source values are masked in plan output.
+func LoadConfigWithOptions(path string, options LoadOptions) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read config %s: %w", path, err)
@@ -90,40 +120,52 @@ func LoadConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(raw, &node); err != nil {
 		return nil, fmt.Errorf("invalid YAML in %s: %w", path, err)
 	}
-	if err := expandNode(&node); err != nil {
+	state := &loadState{options: options}
+	if err := state.expandNode(&node); err != nil {
+		state.cleanup()
 		return nil, err
 	}
 	expanded, err := yaml.Marshal(&node)
 	if err != nil {
+		state.cleanup()
 		return nil, err
 	}
 	decoder := yaml.NewDecoder(bytes.NewBuffer(expanded))
 	decoder.KnownFields(true)
 	var config Config
 	if err := decoder.Decode(&config); err != nil {
+		state.cleanup()
 		return nil, fmt.Errorf("invalid YAML in %s: %w", path, err)
 	}
 	if config.Apps == nil {
+		state.cleanup()
 		return nil, fmt.Errorf("config must have an apps mapping")
 	}
 	if len(config.Apps) == 0 {
+		state.cleanup()
 		return nil, fmt.Errorf("config must define at least one app under apps")
 	}
 	for _, key := range sortedKeys(config.Apps) {
 		normalized, err := normalizeApp(key, config.Apps[key])
 		if err != nil {
+			state.cleanup()
 			return nil, err
 		}
 		config.Apps[key] = normalized
 	}
+	config.cleanup = state.cleanup
+	config.mask = state.masks
 	return &config, nil
 }
 
-// expandNode expands ${VAR} / ${VAR:-default} only in scalar string values,
-// never in comments.
-func expandNode(node *yaml.Node) error {
+// expandNode resolves source mappings and expands ${VAR} / ${VAR:-default} in
+// scalar string values, never in comments.
+func (s *loadState) expandNode(node *yaml.Node) error {
 	if node == nil {
 		return nil
+	}
+	if handled, err := s.resolveSourceNode(node); handled || err != nil {
+		return err
 	}
 	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" && strings.Contains(node.Value, "${") {
 		var firstErr error
@@ -141,12 +183,13 @@ func expandNode(node *yaml.Node) error {
 				firstErr = fmt.Errorf("config references unset environment variable %s", name)
 				return match
 			}
+			s.addMask(value)
 			return value
 		})
 		return firstErr
 	}
 	for _, child := range node.Content {
-		if err := expandNode(child); err != nil {
+		if err := s.expandNode(child); err != nil {
 			return err
 		}
 	}

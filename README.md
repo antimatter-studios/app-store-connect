@@ -42,22 +42,73 @@ they are done manually/agentically later from stable asset URLs and `SHA256SUMS`
 
 ## Credentials (never committed)
 
-The tool reads the same environment variable names as Trove's iOS scripts:
+`asc` resolves App Store Connect credentials in this precedence order:
 
-| Variable | Meaning |
-| --- | --- |
-| `ASC_KEY_ID` | App Store Connect API key ID |
-| `ASC_ISSUER_ID` | App Store Connect issuer ID |
-| `ASC_KEY_FILE` | Path to the `.p8` private key file |
+1. **YAML `credentials:` block** if present in the config:
+   ```yaml
+   credentials:
+     key_id:
+       env: ASC_KEY_ID
+     issuer_id:
+       trove: "Apple/AppStoreConnectAPI/AuthKey_967GQ99YDN.p8/About.IssuerID"
+     key_file:
+       trove:
+         entry: "Apple/AppStoreConnectAPI/AuthKey_967GQ99YDN.p8"
+         attachment: "AuthKey_967GQ99YDN.p8"
+   ```
+   `key_file` can also use `{env: ...}` or a literal path; `private_key` can
+   hold PEM bytes (literal or sourced) or a path. Values in this block resolve
+   from the same `{env: ...}` / `{trove: ...}` sources as any other config value.
+2. **Trove credential lookup** (when Trove is configured/available):
+   - explicit `--trove-vault PATH` / `ASC_TROVE_VAULT`, or `TROVE_VAULT`
+   - Trove entry `--trove-entry PATH` / `ASC_TROVE_ENTRY` (default
+     `Apple/AppStoreConnectAPI/AuthKey_967GQ99YDN.p8`)
+   - optional `--trove-env PATH` / `ASC_TROVE_ENV`, or an auto-detected
+     `.env.trove.yaml` / `.env.trove` in cwd, beside the vault, or in `$HOME`
+   - attachment `--trove-attachment NAME` / `ASC_TROVE_ATTACHMENT` (default
+     `AuthKey_967GQ99YDN.p8`)
+   - detects also `TROVE_SESSION` or a detected env file with `trove` on PATH
+   - runs `trove show --json` and `trove get file` in-process; extracts the p8
+     attachment to a private `0600` temp file that is removed after the run.
+   - `--no-trove` / `ASC_NO_TROVE=1` skips Trove (including auto-detection)
+     and uses the flat environment variables.
+3. **Flat environment variables** (fallback):
+   | Variable | Meaning |
+   | --- | --- |
+   | `ASC_KEY_ID` | App Store Connect API key ID |
+   | `ASC_ISSUER_ID` | App Store Connect issuer ID |
+   | `ASC_KEY_FILE` | Path to the `.p8` private key file |
 
-For a Trove-managed homelab setup, keep the key in the Trove database (for
-example the `Apple/AppStoreConnectAPI` entry with key ID/issuer ID in custom
-fields) and export it to a private `0600` file/variables before running `asc`.
-Never echo the key, key ID or issuer ID into logs or commit them. The tool only
-reports which variable is missing and never prints its value.
+For a Trove-managed homelab setup, keep the key in the Trove database entry
+`Apple/AppStoreConnectAPI/AuthKey_967GQ99YDN.p8` (custom fields
+`About.KeyID` and `About.IssuerID`, attachment `AuthKey_967GQ99YDN.p8`). Never
+echo the key, key ID, issuer ID or resolved values into logs or commit them.
+`asc` only reports which variable/source is missing and never prints credential
+outputs or subprocess stderr/stdout in errors.
 
-Any string value in the YAML can reference `${VAR}` or `${VAR:-default}` so a
-tester email or app-specific value can live outside git if preferred.
+Any string value in the YAML can use `${VAR}` / `${VAR:-default}`, or an
+external source mapping:
+
+```yaml
+value: {env: ENV_KEY}
+value: {trove: "group/group/item"}
+value: {trove: "group/group/item/Field"}
+credentials:
+  key_id: {env: ASC_KEY_ID}
+  issuer_id: {trove: "group/group/item/About.IssuerID"}
+  key_file:
+    trove:
+      entry: "group/group/item"
+      attachment: "AuthKey.p8"
+```
+
+`{env: KEY}` reads the environment variable. `{trove: ...}` runs
+`trove resolve trove://...` in-process (no intermediate env export) and requires
+a Trove vault (`--trove-vault`, `ASC_TROVE_VAULT` or `TROVE_VAULT`, plus
+optional env file). A `trove` mapping with `entry` and `attachment` extracts an
+attachment with `trove get file` to a private `0600` temp file, cleaned up after
+the run. Values resolved from external sources are masked as `[redacted]` in
+plan/status output.
 
 ## Multi-app YAML format
 

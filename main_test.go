@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeClient struct {
@@ -121,13 +122,14 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		}
 		return map[string]any{"data": data}, nil
 
-	case method == "GET" && p == "/v1/appStoreVersions":
+	case method == "GET" && strings.HasPrefix(p, "/v1/apps/") && strings.HasSuffix(p, "/appStoreVersions"):
+		appID := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/apps/"), "/appStoreVersions")
 		var data []any
 		for _, v := range f.versions {
 			a := attrs(v)
 			rel := asMap(asMap(v["relationships"])["app"])
-			appID := idOf(asMap(rel["data"]))
-			if appID == q.Get("filter[app]") && asString(a["platform"]) == q.Get("filter[platform]") &&
+			versionAppID := idOf(asMap(rel["data"]))
+			if versionAppID == appID && asString(a["platform"]) == q.Get("filter[platform]") &&
 				asString(a["versionString"]) == q.Get("filter[versionString]") {
 				data = append(data, cloneMap(v))
 			}
@@ -807,5 +809,58 @@ func TestManualReferencesMatchHelpTopics(t *testing.T) {
 		if !topics[want] {
 			t.Fatalf("expected manual help topic %q in %#v", want, plan.Manual)
 		}
+	}
+}
+
+func TestWaitForBuildAndDuplicateTesters(t *testing.T) {
+	fake := newFakeClient()
+	fake.addApp("app-1", "X", "com.example.x", "")
+	fake.addBuild("build-5", "5", "1.0", "PROCESSING", "2026-01-05T00:00:00Z")
+	calls := 0
+	err := waitForBuild(fake, "app-1", "5", 10*time.Second, func(time.Duration) {
+		calls++
+		fake.builds[0]["attributes"].(map[string]any)["processingState"] = "VALID"
+	})
+	if err != nil || calls != 1 {
+		t.Fatalf("waitForBuild failed: err=%v calls=%d", err, calls)
+	}
+	fake.builds[0]["attributes"].(map[string]any)["processingState"] = "FAILED"
+	if err := waitForBuild(fake, "app-1", "5", time.Second, func(time.Duration) {}); err == nil || !strings.Contains(err.Error(), "FAILED") {
+		t.Fatalf("expected FAILED error, got %v", err)
+	}
+
+	path := writeTempConfig(t, `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    beta_groups:
+      - name: Me
+    testers:
+      - email: dup@example.com
+        beta_groups: [Me]
+`)
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake2 := newFakeClient()
+	fake2.addApp("app-1", "X", "com.example.x", "")
+	fake2.groups = append(fake2.groups, map[string]any{
+		"id": "group-1", "type": "betaGroups",
+		"attributes": map[string]any{"name": "Me", "isInternalGroup": true, "hasAccessToAllBuilds": true},
+	})
+	for _, id := range []string{"tester-a", "tester-b"} {
+		fake2.testers = append(fake2.testers, map[string]any{
+			"id": id, "type": "betaTesters",
+			"attributes": map[string]any{"email": "dup@example.com", "state": "INSTALLED"},
+		})
+		fake2.groupTesters["group-1"] = append(fake2.groupTesters["group-1"], id)
+	}
+	plan := buildPlan(config, "x", fake2)
+	if plan.Blocked() || plan.Changes() != 0 {
+		t.Fatalf("duplicate testers should not block: %s", formatPlan(plan))
+	}
+	if !strings.Contains(formatPlan(plan), "duplicate") {
+		t.Fatalf("expected duplicate note: %s", formatPlan(plan))
 	}
 }

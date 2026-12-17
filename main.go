@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // version is set with -ldflags at release time.
@@ -34,12 +36,20 @@ Commands:
   help          list manual topics or read one (e.g. asc help metadata)
 
 Options:
-  --config PATH  config file (default: ASC_CONFIG or app-store-connect.yaml)
-  --app VALUE    select app by key, name, bundle ID or App Store name; repeatable
-  --output PATH  with export, write YAML to PATH instead of stdout
+  --config PATH            config file (default: ASC_CONFIG or app-store-connect.yaml)
+  --app VALUE              select app by key, name, bundle ID or App Store name; repeatable
+  --output PATH            with export, write YAML to PATH instead of stdout
+  --trove-vault PATH       resolve ASC credentials from this Trove vault (offline)
+  --trove-entry PATH       Trove entry path (default Apple/AppStoreConnectAPI/AuthKey_967GQ99YDN.p8)
+  --trove-attachment NAME  Trove attachment name (default AuthKey_967GQ99YDN.p8)
+  --trove-env PATH         Trove --env file (default: detected .env.trove.yaml)
+  --no-trove               skip Trove and use flat ASC_KEY_ID/ASC_ISSUER_ID/ASC_KEY_FILE
+  --wait-build NUMBER      wait for this build to reach VALID before plan/apply/export
+  --wait-timeout DURATION  timeout for --wait-build (Go duration, default 30m)
 
-Credentials come from ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_FILE (or Trove
-lookup exported to those variables); secrets are never printed.
+Credentials: Trove is used when configured/available (--trove-vault,
+ASC_TROVE_VAULT, TROVE_VAULT, .env.trove.yaml with trove on PATH), otherwise
+flat ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_FILE. Secrets are never printed.
 `, version)
 }
 
@@ -81,6 +91,9 @@ func run(args []string) int {
 	configPath := defaultConfigPath()
 	outputPath := ""
 	var selectors stringList
+	var credOptions CredentialOptions
+	waitBuild := ""
+	waitTimeout := 30 * time.Minute
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
@@ -112,6 +125,72 @@ func run(args []string) int {
 			outputPath = rest[i]
 		case strings.HasPrefix(arg, "--output="):
 			outputPath = strings.TrimPrefix(arg, "--output=")
+		case arg == "--trove-vault":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --trove-vault needs a path")
+				return 2
+			}
+			i++
+			credOptions.TroveVault = rest[i]
+		case strings.HasPrefix(arg, "--trove-vault="):
+			credOptions.TroveVault = strings.TrimPrefix(arg, "--trove-vault=")
+		case arg == "--trove-entry":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --trove-entry needs a path")
+				return 2
+			}
+			i++
+			credOptions.TroveEntry = rest[i]
+		case strings.HasPrefix(arg, "--trove-entry="):
+			credOptions.TroveEntry = strings.TrimPrefix(arg, "--trove-entry=")
+		case arg == "--trove-attachment":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --trove-attachment needs a name")
+				return 2
+			}
+			i++
+			credOptions.TroveAttachment = rest[i]
+		case strings.HasPrefix(arg, "--trove-attachment="):
+			credOptions.TroveAttachment = strings.TrimPrefix(arg, "--trove-attachment=")
+		case arg == "--trove-env":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --trove-env needs a path")
+				return 2
+			}
+			i++
+			credOptions.TroveEnv = rest[i]
+		case strings.HasPrefix(arg, "--trove-env="):
+			credOptions.TroveEnv = strings.TrimPrefix(arg, "--trove-env=")
+		case arg == "--no-trove":
+			credOptions.NoTrove = true
+		case arg == "--wait-build":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --wait-build needs a build number")
+				return 2
+			}
+			i++
+			waitBuild = rest[i]
+		case strings.HasPrefix(arg, "--wait-build="):
+			waitBuild = strings.TrimPrefix(arg, "--wait-build=")
+		case arg == "--wait-timeout":
+			if i+1 >= len(rest) {
+				fmt.Fprintln(os.Stderr, "asc: --wait-timeout needs a duration")
+				return 2
+			}
+			i++
+			parsed, parseErr := time.ParseDuration(rest[i])
+			if parseErr != nil || parsed <= 0 {
+				fmt.Fprintln(os.Stderr, "asc: --wait-timeout must be a positive duration like 30m")
+				return 2
+			}
+			waitTimeout = parsed
+		case strings.HasPrefix(arg, "--wait-timeout="):
+			parsed, parseErr := time.ParseDuration(strings.TrimPrefix(arg, "--wait-timeout="))
+			if parseErr != nil || parsed <= 0 {
+				fmt.Fprintln(os.Stderr, "asc: --wait-timeout must be a positive duration like 30m")
+				return 2
+			}
+			waitTimeout = parsed
 		case arg == "-h" || arg == "--help":
 			usage()
 			return 0
@@ -124,20 +203,52 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "asc: --output is only valid with export")
 		return 2
 	}
-	config, err := LoadConfig(configPath)
+	config, err := LoadConfigWithOptions(configPath, LoadOptions{
+		TroveVault: credOptions.TroveVault,
+		TroveEnv:   credOptions.TroveEnv,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "asc: %v\n", err)
 		return 1
 	}
+	defer config.Cleanup()
 	keys, err := SelectApps(config, selectors)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "asc: %v\n", err)
 		return 1
 	}
-	client, err := NewClientFromEnv()
+	credentials, err := ResolveCredentials(credOptions, config.Credentials)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "asc: %v\n", err)
 		return 1
+	}
+	defer credentials.Cleanup()
+	client, err := NewClient(credentials)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "asc: %v\n", err)
+		return 1
+	}
+	if waitBuild != "" {
+		if _, err := strconv.Atoi(waitBuild); err != nil {
+			fmt.Fprintln(os.Stderr, "asc: --wait-build must be a build number")
+			return 2
+		}
+		for _, key := range keys {
+			app := config.Apps[key]
+			apps, err := listApps(client, app.BundleID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "asc: %v\n", err)
+				return 1
+			}
+			if len(apps) != 1 {
+				fmt.Fprintf(os.Stderr, "asc: app %s not found uniquely while waiting for build %s\n", app.BundleID, waitBuild)
+				return 1
+			}
+			if err := waitForBuild(client, idOf(apps[0]), waitBuild, waitTimeout, time.Sleep); err != nil {
+				fmt.Fprintf(os.Stderr, "asc: %v\n", err)
+				return 1
+			}
+		}
 	}
 	if command == "export" {
 		file, warnings, err := ExportState(config, keys, client)

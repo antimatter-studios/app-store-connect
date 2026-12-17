@@ -243,7 +243,7 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 				continue
 			}
 			if len(matches) > 1 {
-				return nil, warnings, fmt.Errorf("more than one tester has email %s", desired.Email)
+				warnings = append(warnings, fmt.Sprintf("tester %s has %d duplicate App Store Connect records; exporting one", desired.Email, len(matches)))
 			}
 			a := attrs(matches[0])
 			et := ExportTester{
