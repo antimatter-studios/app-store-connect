@@ -138,7 +138,8 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 	case method == "GET" && p == "/v1/bundleIds":
 		var data []any
 		for _, item := range f.bundleIDs {
-			if asString(attrs(item)["identifier"]) == q.Get("filter[identifier]") {
+			// Like App Store Connect: filter[identifier] also matches an identifier with this prefix.
+			if strings.HasPrefix(asString(attrs(item)["identifier"]), q.Get("filter[identifier]")) {
 				data = append(data, cloneMap(item))
 			}
 		}
