@@ -137,7 +137,15 @@ func listBundleIDs(c Client, identifier string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return items(resp), nil
+	// App Store Connect's identifier filter also returns an extension whose
+	// identifier starts with the app's; keep only the exact identifier.
+	var exact []map[string]any
+	for _, item := range items(resp) {
+		if asString(attrs(item)["identifier"]) == identifier {
+			exact = append(exact, item)
+		}
+	}
+	return exact, nil
 }
 
 func findBundleID(c Client, identifier string) (string, error) {
