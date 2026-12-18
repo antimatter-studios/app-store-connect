@@ -35,6 +35,10 @@ type fakeClient struct {
 	screenshotSets map[string]map[string]string // locID -> display -> setID
 	screenshots    map[string][]map[string]any  // setID -> shots
 	uploads        []string
+	bundleIDs      []map[string]any
+	capabilities   map[string][]map[string]any
+	profiles       []map[string]any
+	certificates   []map[string]any
 }
 
 func newFakeClient() *fakeClient {
@@ -50,6 +54,7 @@ func newFakeClient() *fakeClient {
 		ageRatingID:    "age-1",
 		screenshotSets: map[string]map[string]string{},
 		screenshots:    map[string][]map[string]any{},
+		capabilities:   map[string][]map[string]any{},
 	}
 }
 
@@ -130,6 +135,89 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		return nil, fmt.Errorf("forbidden call in test: %s %s", method, p)
 	}
 	switch {
+	case method == "GET" && p == "/v1/bundleIds":
+		var data []any
+		for _, item := range f.bundleIDs {
+			if asString(attrs(item)["identifier"]) == q.Get("filter[identifier]") {
+				data = append(data, cloneMap(item))
+			}
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/bundleIds":
+		data := asMap(asMap(body)["data"])
+		a := asMap(data["attributes"])
+		f.nextID++
+		item := map[string]any{
+			"id": fmt.Sprintf("bundle-%d", f.nextID), "type": "bundleIds",
+			"attributes": map[string]any{
+				"identifier": asString(a["identifier"]), "name": asString(a["name"]),
+				"platform": asString(a["platform"]),
+			},
+		}
+		f.bundleIDs = append(f.bundleIDs, item)
+		return map[string]any{"data": cloneMap(item)}, nil
+
+	case method == "GET" && strings.HasPrefix(p, "/v1/bundleIds/") && strings.HasSuffix(p, "/bundleIdCapabilities"):
+		bundleID := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/bundleIds/"), "/bundleIdCapabilities")
+		var data []any
+		for _, item := range f.capabilities[bundleID] {
+			data = append(data, cloneMap(item))
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/bundleIdCapabilities":
+		data := asMap(asMap(body)["data"])
+		a := asMap(data["attributes"])
+		rel := asMap(asMap(asMap(data["relationships"])["bundleId"])["data"])
+		bundleID := asString(rel["id"])
+		f.nextID++
+		item := map[string]any{
+			"id": fmt.Sprintf("cap-%d", f.nextID), "type": "bundleIdCapabilities",
+			"attributes": map[string]any{"capabilityType": asString(a["capabilityType"])},
+		}
+		f.capabilities[bundleID] = append(f.capabilities[bundleID], item)
+		return map[string]any{"data": cloneMap(item)}, nil
+
+	case method == "GET" && p == "/v1/profiles":
+		var data []any
+		for _, item := range f.profiles {
+			if asString(attrs(item)["name"]) == q.Get("filter[name]") {
+				data = append(data, cloneMap(item))
+			}
+		}
+		return map[string]any{"data": data}, nil
+
+	case method == "POST" && p == "/v1/profiles":
+		data := asMap(asMap(body)["data"])
+		a := asMap(data["attributes"])
+		rel := asMap(data["relationships"])
+		bundle := asMap(asMap(rel["bundleId"])["data"])
+		certs := asList(asMap(rel["certificates"])["data"])
+		f.nextID++
+		item := map[string]any{
+			"id": fmt.Sprintf("profile-%d", f.nextID), "type": "profiles",
+			"attributes": map[string]any{
+				"name": asString(a["name"]), "profileType": asString(a["profileType"]),
+				"profileState": "ACTIVE",
+			},
+			"relationships": map[string]any{
+				"bundleId":     map[string]any{"data": map[string]any{"type": "bundleIds", "id": asString(bundle["id"])}},
+				"certificates": map[string]any{"data": certs},
+			},
+		}
+		f.profiles = append(f.profiles, item)
+		return map[string]any{"data": cloneMap(item)}, nil
+
+	case method == "GET" && p == "/v1/certificates":
+		var data []any
+		for _, item := range f.certificates {
+			if asString(attrs(item)["certificateType"]) == q.Get("filter[certificateType]") {
+				data = append(data, cloneMap(item))
+			}
+		}
+		return map[string]any{"data": data}, nil
+
 	case method == "GET" && p == "/v1/apps":
 		var data []any
 		for _, app := range f.apps {
@@ -1115,7 +1203,7 @@ func TestExampleConfigParses(t *testing.T) {
 func TestEmbeddedHelpTopicsAndCLI(t *testing.T) {
 	expected := []string{
 		"api-fields", "app-creation", "beta-groups", "build-attachment", "config",
-		"metadata", "screenshots", "testers", "troubleshooting", "versions",
+		"metadata", "screenshots", "signing", "testers", "troubleshooting", "versions",
 	}
 	names := HelpTopicNames()
 	if len(names) != len(expected) {
@@ -1287,5 +1375,153 @@ func TestTesterLookupIsScopedToConfiguredApp(t *testing.T) {
 		if call == "GET /v1/betaTesters" {
 			// checked via request query below; ensure scoped query was used
 		}
+	}
+}
+
+func TestSigningConfigValidation(t *testing.T) {
+	valid := `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    signing:
+      capabilities: [APP_GROUPS]
+      identifiers:
+        - bundle_id: com.example.x.files
+          name: X Files
+          capabilities: [APP_GROUPS]
+      profiles:
+        - name: X App Store
+        - name: X Files App Store
+          bundle_id: com.example.x.files
+          certificate_type: IOS_DISTRIBUTION
+`
+	config, err := LoadConfig(writeTempConfig(t, valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing := config.Apps["x"].Signing
+	if signing == nil || len(signing.Profiles) != 2 || signing.Profiles[0].Type != "IOS_APP_STORE" ||
+		signing.Profiles[0].CertificateType != "IOS_DISTRIBUTION" || signing.Profiles[1].BundleID != "com.example.x.files" {
+		t.Fatalf("normalized signing: %#v", signing)
+	}
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"unknown capability", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      capabilities: [KEYCHAIN_SHARING]\n", "not an App Store Connect capability type"},
+		{"duplicate capability", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      capabilities: [APP_GROUPS, APP_GROUPS]\n", "repeats capability"},
+		{"repeat own bundle", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      identifiers:\n        - bundle_id: com.example.x\n", "repeats the app's own bundle_id"},
+		{"profile undeclared bundle", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      profiles:\n        - name: X App Store\n          bundle_id: com.example.x.files\n", "declared identifier"},
+		{"bad profile type", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      profiles:\n        - name: X App Store\n          type: NOPE\n", "not an App Store profile type"},
+		{"bad certificate type", "apps:\n  x:\n    name: X\n    bundle_id: com.example.x\n    signing:\n      profiles:\n        - name: X App Store\n          certificate_type: NOPE\n", "not an App Store certificate type"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := LoadConfig(writeTempConfig(t, tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSigningPlanApplyCreatesExtensionBundleCapabilitiesAndProfiles(t *testing.T) {
+	f := newFakeClient()
+	f.addApp("app-1", "Homelab Brain", "com.antimatterstudios.homelab.brain", "homelab-brain")
+	f.bundleIDs = append(f.bundleIDs, map[string]any{
+		"id": "bundle-main", "type": "bundleIds",
+		"attributes": map[string]any{"identifier": "com.antimatterstudios.homelab.brain", "name": "Homelab Brain", "platform": "IOS"},
+	})
+	f.certificates = append(f.certificates, map[string]any{
+		"id": "cert-1", "type": "certificates",
+		"attributes": map[string]any{"name": "Apple Distribution", "certificateType": "IOS_DISTRIBUTION", "expirationDate": "2099-01-01T00:00:00Z"},
+	})
+	yamlText := `apps:
+  homelab-brain:
+    name: Homelab Brain
+    bundle_id: com.antimatterstudios.homelab.brain
+    signing:
+      capabilities: [APP_GROUPS]
+      identifiers:
+        - bundle_id: com.antimatterstudios.homelab.brain.files
+          name: Homelab Brain Files
+          capabilities: [APP_GROUPS]
+      profiles:
+        - name: Homelab Brain App Store
+        - name: Homelab Brain Files App Store
+          bundle_id: com.antimatterstudios.homelab.brain.files
+`
+	config, err := LoadConfig(writeTempConfig(t, yamlText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := buildPlan(config, "homelab-brain", f)
+	if plan.Blocked() {
+		t.Fatalf("signing plan blocked:\n%s", formatPlan(plan))
+	}
+	if plan.Changes() != 5 {
+		t.Fatalf("expected 5 changes (app capability, extension bundle, extension capability, 2 profiles), got %d:\n%s", plan.Changes(), formatPlan(plan))
+	}
+	foundManual := false
+	for _, step := range plan.Manual {
+		if step.HelpTopic == "signing" && strings.Contains(step.Resource, "App Group") {
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("missing App Group manual step:\n%s", formatPlan(plan))
+	}
+	if err := applyPlan(plan, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.bundleIDs) != 2 || asString(attrs(f.bundleIDs[1])["identifier"]) != "com.antimatterstudios.homelab.brain.files" {
+		t.Fatalf("bundle IDs after apply: %#v", f.bundleIDs)
+	}
+	extensionID := idOf(f.bundleIDs[1])
+	for _, resourceID := range []string{"bundle-main", extensionID} {
+		if len(f.capabilities[resourceID]) != 1 || asString(attrs(f.capabilities[resourceID][0])["capabilityType"]) != "APP_GROUPS" {
+			t.Fatalf("capabilities for %s after apply: %#v", resourceID, f.capabilities[resourceID])
+		}
+	}
+	if len(f.profiles) != 2 {
+		t.Fatalf("profiles after apply: %#v", f.profiles)
+	}
+	bundles := map[string]bool{}
+	for _, profile := range f.profiles {
+		bundles[profileBundleID(profile)] = true
+		if asString(attrs(profile)["profileState"]) != "ACTIVE" {
+			t.Fatalf("profile not active: %#v", profile)
+		}
+	}
+	if !bundles["bundle-main"] || !bundles[extensionID] {
+		t.Fatalf("profiles not bound to both bundle IDs: %#v", f.profiles)
+	}
+	again := buildPlan(config, "homelab-brain", f)
+	if again.Blocked() || again.Changes() != 0 {
+		t.Fatalf("second plan not clean:\n%s", formatPlan(again))
+	}
+}
+
+func TestSigningProfileNeedsAnActiveCertificate(t *testing.T) {
+	f := newFakeClient()
+	f.addApp("app-1", "X", "com.example.x", "x")
+	f.bundleIDs = append(f.bundleIDs, map[string]any{
+		"id": "bundle-main", "type": "bundleIds",
+		"attributes": map[string]any{"identifier": "com.example.x", "name": "X", "platform": "IOS"},
+	})
+	config, err := LoadConfig(writeTempConfig(t, `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    signing:
+      profiles:
+        - name: X App Store
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := buildPlan(config, "x", f)
+	if !plan.Blocked() || !strings.Contains(formatPlan(plan), "no active IOS_DISTRIBUTION certificate") {
+		t.Fatalf("expected missing certificate error:\n%s", formatPlan(plan))
 	}
 }
