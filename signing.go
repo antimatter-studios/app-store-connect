@@ -205,8 +205,11 @@ func enableCapabilityAction(c Client, bundleIdentifier, bundleResourceID, capabi
 	}
 }
 
-func planCapability(plan *Plan, c Client, bundleIdentifier string, bundleResourceID string, capability string) {
+func planCapability(plan *Plan, c Client, bundleIdentifier string, bundleResourceID string, capability string, changed map[string]bool) {
 	if bundleResourceID == "" {
+		if changed != nil {
+			changed[bundleIdentifier] = true
+		}
 		plan.Entries = append(plan.Entries, Entry{
 			Status: "plan",
 			Text:   fmt.Sprintf("enable capability %s on bundle ID %s", capability, bundleIdentifier),
@@ -228,6 +231,9 @@ func planCapability(plan *Plan, c Client, bundleIdentifier string, bundleResourc
 			return
 		}
 	}
+	if changed != nil {
+		changed[bundleIdentifier] = true
+	}
 	plan.Entries = append(plan.Entries, Entry{
 		Status: "plan",
 		Text:   fmt.Sprintf("enable capability %s on bundle ID %s", capability, bundleIdentifier),
@@ -235,7 +241,7 @@ func planCapability(plan *Plan, c Client, bundleIdentifier string, bundleResourc
 	})
 }
 
-func planIdentifier(plan *Plan, app AppConfig, c Client, identifier IdentifierConfig) {
+func planIdentifier(plan *Plan, app AppConfig, c Client, identifier IdentifierConfig, changed map[string]bool) {
 	found, err := listBundleIDs(c, identifier.BundleID)
 	if err != nil {
 		plan.Entries = append(plan.Entries, Entry{Status: "error", Text: err.Error()})
@@ -276,7 +282,7 @@ func planIdentifier(plan *Plan, app AppConfig, c Client, identifier IdentifierCo
 		})
 	}
 	for _, capability := range identifier.Capabilities {
-		planCapability(plan, c, identifier.BundleID, resourceID, capability)
+		planCapability(plan, c, identifier.BundleID, resourceID, capability, changed)
 	}
 }
 
@@ -332,44 +338,63 @@ func findCertificate(c Client, certificateType string) (string, error) {
 	return "", nil
 }
 
+func createProfile(client Client, ctx *PlanContext, profile ProfileConfig, certificateID string) error {
+	bundleID := ""
+	if ctx != nil && ctx.BundleIDs != nil {
+		bundleID = ctx.BundleIDs[profile.BundleID]
+	}
+	if bundleID == "" {
+		var err error
+		bundleID, err = findBundleID(client, profile.BundleID)
+		if err != nil {
+			return err
+		}
+	}
+	if bundleID == "" {
+		return fmt.Errorf("bundle ID %s was not created", profile.BundleID)
+	}
+	body := map[string]any{"data": map[string]any{
+		"type": "profiles",
+		"attributes": map[string]any{
+			"name": profile.Name, "profileType": profile.Type,
+		},
+		"relationships": map[string]any{
+			"bundleId": map[string]any{"data": map[string]any{"type": "bundleIds", "id": bundleID}},
+			"certificates": map[string]any{"data": []any{
+				map[string]any{"type": "certificates", "id": certificateID},
+			}},
+		},
+	}}
+	_, err := client.Do("POST", "v1/profiles", body)
+	return err
+}
+
 func createProfileAction(c Client, app AppConfig, profile ProfileConfig, certificateID string) *Action {
 	return &Action{
 		Kind:        "signing-create-profile",
 		Description: fmt.Sprintf("create profile %s (%s) for %s", profile.Name, profile.Type, profile.BundleID),
 		Run: func(client Client, ctx *PlanContext) error {
-			bundleID := ""
-			if ctx != nil && ctx.BundleIDs != nil {
-				bundleID = ctx.BundleIDs[profile.BundleID]
-			}
-			if bundleID == "" {
-				var err error
-				bundleID, err = findBundleID(client, profile.BundleID)
-				if err != nil {
-					return err
-				}
-			}
-			if bundleID == "" {
-				return fmt.Errorf("bundle ID %s was not created", profile.BundleID)
-			}
-			body := map[string]any{"data": map[string]any{
-				"type": "profiles",
-				"attributes": map[string]any{
-					"name": profile.Name, "profileType": profile.Type,
-				},
-				"relationships": map[string]any{
-					"bundleId": map[string]any{"data": map[string]any{"type": "bundleIds", "id": bundleID}},
-					"certificates": map[string]any{"data": []any{
-						map[string]any{"type": "certificates", "id": certificateID},
-					}},
-				},
-			}}
-			_, err := client.Do("POST", "v1/profiles", body)
-			return err
+			return createProfile(client, ctx, profile, certificateID)
 		},
 	}
 }
 
-func planProfile(plan *Plan, app AppConfig, c Client, profile ProfileConfig) {
+func recreateProfileAction(c Client, app AppConfig, profile ProfileConfig, certificateID, profileID string) *Action {
+	return &Action{
+		Kind:        "signing-recreate-profile",
+		Description: fmt.Sprintf("recreate profile %s (%s) for %s", profile.Name, profile.Type, profile.BundleID),
+		Run: func(client Client, ctx *PlanContext) error {
+			if profileID != "" {
+				if _, err := client.Do("DELETE", "v1/profiles/"+profileID, nil); err != nil && !isNotFound(err) {
+					return err
+				}
+			}
+			return createProfile(client, ctx, profile, certificateID)
+		},
+	}
+}
+
+func planProfile(plan *Plan, app AppConfig, c Client, profile ProfileConfig, capabilityChanged bool) {
 	certificateID, err := findCertificate(c, profile.CertificateType)
 	if err != nil {
 		plan.Entries = append(plan.Entries, Entry{Status: "error", Text: err.Error()})
@@ -404,14 +429,24 @@ func planProfile(plan *Plan, app AppConfig, c Client, profile ProfileConfig) {
 			return
 		}
 		state := asString(attrs(item)["profileState"])
-		if state == "ACTIVE" {
+		if state == "ACTIVE" && !capabilityChanged {
 			plan.Entries = append(plan.Entries, Entry{Status: "ok", Text: fmt.Sprintf("profile %s exists (active)", profile.Name)})
-		} else {
-			plan.Entries = append(plan.Entries, Entry{
-				Status: "error",
-				Text:   fmt.Sprintf("profile %s exists but is %s; delete/regenerate it in App Store Connect", profile.Name, state),
-			})
+			return
 		}
+		// Enabling a capability invalidates an active profile; App Store Connect
+		// has no profile update, so delete the inactive (or soon invalid) one
+		// and create it again with the new entitlements.
+		reason := ""
+		if state != "ACTIVE" {
+			reason = fmt.Sprintf(" (current %s)", state)
+		} else if capabilityChanged {
+			reason = " (capability changed)"
+		}
+		plan.Entries = append(plan.Entries, Entry{
+			Status: "plan",
+			Text:   fmt.Sprintf("recreate profile %s (%s) for %s%s", profile.Name, profile.Type, profile.BundleID, reason),
+			Action: recreateProfileAction(c, app, profile, certificateID, idOf(item)),
+		})
 		return
 	}
 	plan.Entries = append(plan.Entries, Entry{
@@ -426,6 +461,7 @@ func planSigning(plan *Plan, app AppConfig, c Client) {
 		return
 	}
 	signing := app.Signing
+	changed := map[string]bool{}
 	appResourceID, err := findBundleID(c, app.BundleID)
 	if err != nil {
 		plan.Entries = append(plan.Entries, Entry{Status: "error", Text: err.Error()})
@@ -436,14 +472,14 @@ func planSigning(plan *Plan, app AppConfig, c Client) {
 	} else if len(signing.Capabilities) > 0 {
 		plan.Entries = append(plan.Entries, Entry{Status: "ok", Text: fmt.Sprintf("bundle ID %s exists", app.BundleID)})
 		for _, capability := range signing.Capabilities {
-			planCapability(plan, c, app.BundleID, appResourceID, capability)
+			planCapability(plan, c, app.BundleID, appResourceID, capability, changed)
 		}
 	}
 	for _, identifier := range signing.Identifiers {
-		planIdentifier(plan, app, c, identifier)
+		planIdentifier(plan, app, c, identifier, changed)
 	}
 	for _, profile := range signing.Profiles {
-		planProfile(plan, app, c, profile)
+		planProfile(plan, app, c, profile, changed[profile.BundleID])
 	}
 	hasAppGroups := false
 	for _, capability := range signing.Capabilities {
