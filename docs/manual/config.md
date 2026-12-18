@@ -10,6 +10,10 @@ the `apps:` mapping, keyed by short names such as `trove` and `homelab-brain`.
 - `apps.<key>.bundle_id` — required App Store Connect bundle identifier.
 - `app_store_name`, `sku`, `primary_locale` (`en-US` default).
 - `categories`, `age_rating`, `export_compliance`, `metadata` (app-level).
+- `signing` — extension/App Store setup: `capabilities`, `identifiers`
+  (`bundle_id`, `name`, `capabilities`) and `profiles` (`name`, `type`,
+  `bundle_id`, `certificate_type`); see `asc help signing`. App Group container
+  association is not in the API and remains a manual Developer Portal step.
 - `versions[]` — `version` (quote strings like `"1.0"`), `platform` (`IOS`),
   `locale`, `release_type` (`MANUAL`), `earliest_release_date`,
   `attach_build`, `metadata`, `screenshots`, `review_details`.

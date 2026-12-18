@@ -245,6 +245,11 @@ func normalizeAppExtras(app *AppConfig, where string) error {
 			return fmt.Errorf("%s.export_compliance.app_description is required", where)
 		}
 	}
+	if app.Signing != nil {
+		if err := normalizeSigning(app, where); err != nil {
+			return err
+		}
+	}
 	for i := range app.Versions {
 		v := &app.Versions[i]
 		vw := fmt.Sprintf("%s.versions[%d]", where, i)

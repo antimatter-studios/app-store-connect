@@ -48,10 +48,11 @@ type ManualStep struct {
 }
 
 type PlanContext struct {
-	AppID    string
-	Versions map[string]string
-	Groups   map[string]string
-	Testers  map[string]string
+	AppID     string
+	BundleIDs map[string]string
+	Versions  map[string]string
+	Groups    map[string]string
+	Testers   map[string]string
 }
 
 type Plan struct {
@@ -515,7 +516,7 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 	app := config.Apps[key]
 	plan := &Plan{
 		AppKey: key, AppName: app.Name, BundleID: app.BundleID,
-		Context: &PlanContext{Versions: map[string]string{}, Groups: map[string]string{}, Testers: map[string]string{}},
+		Context: &PlanContext{BundleIDs: map[string]string{}, Versions: map[string]string{}, Groups: map[string]string{}, Testers: map[string]string{}},
 		mask:    append([]string(nil), config.mask...),
 	}
 	ctx := plan.Context
@@ -563,6 +564,9 @@ func buildPlan(config *Config, key string, c Client) *Plan {
 	} else {
 		plan.Entries = append(plan.Entries, Entry{Status: "ok", Text: fmt.Sprintf("app %s (%s) exists", app.AppStoreName, app.BundleID)})
 	}
+
+	// Bundle IDs, capabilities and provisioning profiles for the app and its extensions.
+	planSigning(plan, app, c)
 
 	// App-level metadata, categories, age rating and export compliance.
 	var appInfoCurrent MetadataCurrent

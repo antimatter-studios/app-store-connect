@@ -73,6 +73,26 @@ type AppConfig struct {
 	Categories       *CategoriesConfig       `yaml:"categories,omitempty"`
 	AgeRating        map[string]any          `yaml:"age_rating,omitempty"`
 	ExportCompliance *ExportComplianceConfig `yaml:"export_compliance,omitempty"`
+	Signing          *SigningConfig          `yaml:"signing,omitempty"`
+}
+
+type SigningConfig struct {
+	Capabilities []string           `yaml:"capabilities,omitempty"`
+	Identifiers  []IdentifierConfig `yaml:"identifiers,omitempty"`
+	Profiles     []ProfileConfig    `yaml:"profiles,omitempty"`
+}
+
+type IdentifierConfig struct {
+	BundleID     string   `yaml:"bundle_id"`
+	Name         string   `yaml:"name,omitempty"`
+	Capabilities []string `yaml:"capabilities,omitempty"`
+}
+
+type ProfileConfig struct {
+	Name            string `yaml:"name"`
+	Type            string `yaml:"type,omitempty"`
+	BundleID        string `yaml:"bundle_id,omitempty"`
+	CertificateType string `yaml:"certificate_type,omitempty"`
 }
 
 type VersionConfig struct {

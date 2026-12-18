@@ -171,7 +171,13 @@ Quote versions such as `"1.0"`; unquoted floats are rejected by validation.
 - `apps.<key>`: `name` (display label), `bundle_id` (required). Optional
   `app_store_name` (defaults to `name`), `sku`, `primary_locale` (default
   `en-US`), `metadata`, `categories`, `age_rating`, `export_compliance`,
-  `versions`, `beta_groups`, `testers`.
+  `signing`, `versions`, `beta_groups`, `testers`.
+- `signing`: `capabilities` (ASC capability types), `identifiers` (extension
+  bundle IDs: `bundle_id`, `name`, `capabilities`) and `profiles` (`name`,
+  `type` default `IOS_APP_STORE`, `bundle_id`, `certificate_type` default
+  `IOS_DISTRIBUTION`). `asc plan`/`apply` create missing bundle IDs, enable
+  missing capabilities and create missing App Store profiles; App Group container
+  association is manual (the API cannot attach a group ID). `asc help signing`.
 - `versions[].version`: required quoted string. `platform` defaults to `IOS`;
   `locale` defaults to the app's `primary_locale`; `release_type` defaults to
   `MANUAL` (so App Store Connect never auto-releases after review).

@@ -24,6 +24,7 @@ type ExportApp struct {
 	Categories       *CategoriesConfig       `yaml:"categories,omitempty"`
 	AgeRating        map[string]any          `yaml:"age_rating,omitempty"`
 	ExportCompliance *ExportComplianceConfig `yaml:"export_compliance,omitempty"`
+	Signing          *SigningConfig          `yaml:"signing,omitempty"`
 }
 
 type ExportVersion struct {
@@ -132,6 +133,13 @@ func ExportState(config *Config, keys []string, c Client) (*ExportFile, []string
 				return nil, warnings, err
 			}
 			exported.ExportCompliance = compliance
+		}
+		if app.Signing != nil {
+			signing, err := exportSigning(c, app)
+			if err != nil {
+				return nil, warnings, err
+			}
+			exported.Signing = signing
 		}
 
 		var allBuilds []Build
