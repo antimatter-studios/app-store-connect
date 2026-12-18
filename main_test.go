@@ -131,7 +131,7 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 	p := u.Path
 	q := u.Query()
 	f.calls = append(f.calls, method+" "+p)
-	if (method == "DELETE" && !strings.HasPrefix(p, "/v1/appScreenshots/")) || strings.Contains(p, "reviewSubmission") {
+	if (method == "DELETE" && !strings.HasPrefix(p, "/v1/appScreenshots/") && !strings.HasPrefix(p, "/v1/profiles/")) || strings.Contains(p, "reviewSubmission") {
 		return nil, fmt.Errorf("forbidden call in test: %s %s", method, p)
 	}
 	switch {
@@ -179,6 +179,16 @@ func (f *fakeClient) Do(method, path string, body any) (map[string]any, error) {
 		}
 		f.capabilities[bundleID] = append(f.capabilities[bundleID], item)
 		return map[string]any{"data": cloneMap(item)}, nil
+
+	case method == "DELETE" && strings.HasPrefix(p, "/v1/profiles/"):
+		id := strings.TrimPrefix(p, "/v1/profiles/")
+		for i, item := range f.profiles {
+			if idOf(item) == id {
+				f.profiles = append(f.profiles[:i], f.profiles[i+1:]...)
+				return map[string]any{}, nil
+			}
+		}
+		return nil, &APIError{Status: 404, Message: "profile not found"}
 
 	case method == "GET" && p == "/v1/profiles":
 		var data []any
@@ -1524,5 +1534,49 @@ func TestSigningProfileNeedsAnActiveCertificate(t *testing.T) {
 	plan := buildPlan(config, "x", f)
 	if !plan.Blocked() || !strings.Contains(formatPlan(plan), "no active IOS_DISTRIBUTION certificate") {
 		t.Fatalf("expected missing certificate error:\n%s", formatPlan(plan))
+	}
+}
+
+func TestSigningRecreatesInvalidOrCapabilityChangedProfiles(t *testing.T) {
+	f := newFakeClient()
+	f.addApp("app-1", "X", "com.example.x", "x")
+	f.bundleIDs = append(f.bundleIDs, map[string]any{
+		"id": "bundle-main", "type": "bundleIds",
+		"attributes": map[string]any{"identifier": "com.example.x", "name": "X", "platform": "IOS"},
+	})
+	f.certificates = append(f.certificates, map[string]any{
+		"id": "cert-1", "type": "certificates",
+		"attributes": map[string]any{"name": "Apple Distribution", "certificateType": "IOS_DISTRIBUTION", "expirationDate": "2099-01-01T00:00:00Z"},
+	})
+	f.profiles = append(f.profiles, map[string]any{
+		"id": "profile-old", "type": "profiles",
+		"attributes":    map[string]any{"name": "X App Store", "profileType": "IOS_APP_STORE", "profileState": "INVALID"},
+		"relationships": map[string]any{"bundleId": map[string]any{"data": map[string]any{"type": "bundleIds", "id": "bundle-main"}}},
+	})
+	config, err := LoadConfig(writeTempConfig(t, `apps:
+  x:
+    name: X
+    bundle_id: com.example.x
+    signing:
+      capabilities: [APP_GROUPS]
+      profiles:
+        - name: X App Store
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := buildPlan(config, "x", f)
+	if plan.Blocked() || plan.Changes() != 2 || !strings.Contains(formatPlan(plan), "recreate profile X App Store") {
+		t.Fatalf("expected capability + profile recreate:\n%s", formatPlan(plan))
+	}
+	if err := applyPlan(plan, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.profiles) != 1 || asString(attrs(f.profiles[0])["profileState"]) != "ACTIVE" || idOf(f.profiles[0]) == "profile-old" {
+		t.Fatalf("profile not recreated:\n%#v", f.profiles)
+	}
+	again := buildPlan(config, "x", f)
+	if again.Blocked() || again.Changes() != 0 {
+		t.Fatalf("second plan not clean:\n%s", formatPlan(again))
 	}
 }
