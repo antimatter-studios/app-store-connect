@@ -157,7 +157,7 @@ func findBundleID(c Client, identifier string) (string, error) {
 func listCapabilities(c Client, bundleResourceID string) ([]map[string]any, error) {
 	params := url.Values{}
 	params.Set("fields[bundleIdCapabilities]", "capabilityType,settings")
-	params.Set("limit", "200")
+	// The bundleIdCapabilities relationship rejects limit (PARAMETER_ERROR.ILLEGAL).
 	resp, err := c.Do("GET", query(fmt.Sprintf("v1/bundleIds/%s/bundleIdCapabilities", bundleResourceID), params), nil)
 	if err != nil {
 		return nil, err
@@ -388,7 +388,7 @@ func planProfile(plan *Plan, app AppConfig, c Client, profile ProfileConfig) {
 		if asString(attrs(item)["name"]) != profile.Name {
 			continue
 		}
-		if bundleResourceID != "" && profileBundleID(item) != bundleResourceID {
+		if bundleResourceID != "" && profileBundleID(item) != "" && profileBundleID(item) != bundleResourceID {
 			plan.Entries = append(plan.Entries, Entry{
 				Status: "error",
 				Text:   fmt.Sprintf("profile name %q is already used for another bundle ID", profile.Name),
